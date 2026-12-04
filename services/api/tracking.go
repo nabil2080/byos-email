@@ -138,26 +138,15 @@ func mailboxTrackingHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var userOrgID, userRole string
-	err = conn.QueryRow(ctx, `SELECT org_id::text, COALESCE(role, 'member') FROM users WHERE id=$1 AND is_active=true`, userID).Scan(&userOrgID, &userRole)
-	if err != nil {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-
-	var mailboxOrgID string
-	var mailboxUserID *string
-	err = conn.QueryRow(ctx, `SELECT org_id::text, user_id::text FROM mailboxes WHERE id=$1`, mailboxID).Scan(&mailboxOrgID, &mailboxUserID)
+	var mailboxExists string
+	err = conn.QueryRow(ctx, `SELECT id::text FROM mailboxes WHERE id=$1 AND is_active=true`, mailboxID).Scan(&mailboxExists)
 	if err != nil {
 		http.Error(w, "mailbox not found", http.StatusNotFound)
 		return
 	}
 
-	callerHash, _ := getCallerTokenHash(r)
-	isAuthorized := isMailboxAuthorizedForSession(callerHash, userID, mailboxID, conn, ctx)
-	isOrgAdmin := (mailboxOrgID == userOrgID) && (userRole == "admin" || userRole == "owner")
-	if !isAuthorized && !isOrgAdmin {
-		http.Error(w, "not authorized for this mailbox", http.StatusForbidden)
+	if status, errMsg, authOk := verifyUserMailboxSession(r, userID, mailboxID, conn, ctx); !authOk {
+		http.Error(w, errMsg, status)
 		return
 	}
 
@@ -179,6 +168,7 @@ func mailboxTrackingHandler(w http.ResponseWriter, r *http.Request) {
 			VALUES ($1, $2, $3, $4)
 			ON CONFLICT (tracking_token) DO UPDATE
 			SET subject = EXCLUDED.subject, recipient = EXCLUDED.recipient
+			WHERE message_tracking.mailbox_id = EXCLUDED.mailbox_id
 			RETURNING id::text, mailbox_id::text, tracking_token, COALESCE(subject, ''), COALESCE(recipient, ''),
 			          open_count, first_opened_at, last_opened_at, COALESCE(last_user_agent, ''), created_at
 		`, mailboxID, req.TrackingToken, req.Subject, req.Recipient).Scan(
@@ -186,6 +176,10 @@ func mailboxTrackingHandler(w http.ResponseWriter, r *http.Request) {
 			&item.OpenCount, &item.FirstOpenedAt, &item.LastOpenedAt, &item.LastUserAgent, &item.CreatedAt,
 		)
 		if err != nil {
+			if err == pgx.ErrNoRows {
+				http.Error(w, "tracking_token belongs to another mailbox", http.StatusConflict)
+				return
+			}
 			http.Error(w, "failed to register tracking token", http.StatusInternalServerError)
 			return
 		}
@@ -267,22 +261,14 @@ func mailboxTrackingItemHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var userOrgID, userRole string
-	if err := conn.QueryRow(ctx, `SELECT org_id::text, COALESCE(role, 'member') FROM users WHERE id=$1 AND is_active=true`, userID).Scan(&userOrgID, &userRole); err != nil {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	var mailboxOrgID string
-	if err := conn.QueryRow(ctx, `SELECT org_id::text FROM mailboxes WHERE id=$1`, mailboxID).Scan(&mailboxOrgID); err != nil {
+	var mailboxExists string
+	if err := conn.QueryRow(ctx, `SELECT id::text FROM mailboxes WHERE id=$1 AND is_active=true`, mailboxID).Scan(&mailboxExists); err != nil {
 		http.Error(w, "mailbox not found", http.StatusNotFound)
 		return
 	}
 
-	callerHash, _ := getCallerTokenHash(r)
-	isAuthorized := isMailboxAuthorizedForSession(callerHash, userID, mailboxID, conn, ctx)
-	isOrgAdmin := (mailboxOrgID == userOrgID) && (userRole == "admin" || userRole == "owner")
-	if !isAuthorized && !isOrgAdmin {
-		http.Error(w, "not authorized for this mailbox", http.StatusForbidden)
+	if status, errMsg, authOk := verifyUserMailboxSession(r, userID, mailboxID, conn, ctx); !authOk {
+		http.Error(w, errMsg, status)
 		return
 	}
 

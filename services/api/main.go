@@ -290,6 +290,9 @@ func main() {
 	if err := ValidateStartupEnv(); err != nil {
 		log.Fatalf("[FATAL] Configuration error: %v", err)
 	}
+	if err := ValidateStorageCapabilityStartup(); err != nil {
+		log.Fatalf("[FATAL] Storage capability configuration error: %v", err)
+	}
 
 	port := os.Getenv("API_PORT")
 	if port == "" {

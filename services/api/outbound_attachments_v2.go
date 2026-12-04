@@ -820,6 +820,7 @@ func internalOutboundAttachmentBlobHandler(w http.ResponseWriter, r *http.Reques
 	}
 	retReq.Header.Set("Content-Type", "application/json")
 	setStorageInternalAuth(retReq)
+	setStorageCapabilityAuth(retReq, "retrieve_stream", "outbound-worker", mailboxID, "mailboxes/"+mailboxID+"/")
 
 	client := &http.Client{Timeout: 180 * time.Second}
 	retResp, err := client.Do(retReq)

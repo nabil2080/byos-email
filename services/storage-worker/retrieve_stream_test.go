@@ -14,6 +14,7 @@ import (
 
 func TestRetrieveStreamHandler(t *testing.T) {
 	t.Setenv("STORAGE_WORKER_INTERNAL_KEY", "test-storage-internal-secret")
+	t.Setenv("STORAGE_CAPABILITY_PUBLIC_KEYS", testCapPublicKeysJSON())
 
 	mockDrive, err := NewMockDriveStorage(t.TempDir())
 	if err != nil {
@@ -86,6 +87,7 @@ func TestRetrieveStreamHandler(t *testing.T) {
 	})
 	req = httptest.NewRequest(http.MethodPost, "/api/retrieve-stream", bytes.NewReader(missBody))
 	req.Header.Set("X-Internal-Key", "test-storage-internal-secret")
+	req.Header.Set(StorageCapabilityHeader, mintTestCap("retrieve_stream", mailboxID, "mailboxes/"+mailboxID+"/"))
 	rec = httptest.NewRecorder()
 	worker.retrieveStreamHandler(rec, req)
 	if rec.Code != http.StatusNotFound {
@@ -95,6 +97,7 @@ func TestRetrieveStreamHandler(t *testing.T) {
 	// 6. Happy path raw octet-stream with exact Content-Length
 	req = httptest.NewRequest(http.MethodPost, "/api/retrieve-stream", bytes.NewReader(body))
 	req.Header.Set("X-Internal-Key", "test-storage-internal-secret")
+	req.Header.Set(StorageCapabilityHeader, mintTestCap("retrieve_stream", mailboxID, "mailboxes/"+mailboxID+"/"))
 	rec = httptest.NewRecorder()
 	worker.retrieveStreamHandler(rec, req)
 	if rec.Code != http.StatusOK {

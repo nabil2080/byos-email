@@ -46,10 +46,33 @@ func IsCookieSecure() bool {
 	return !IsDevelopment()
 }
 
+// InitDatabaseURLFromFile loads DATABASE_URL from DATABASE_URL_FILE when configured.
+// Fails closed if DATABASE_URL_FILE is set but unreadable or empty.
+func InitDatabaseURLFromFile() error {
+	filePath := strings.TrimSpace(os.Getenv("DATABASE_URL_FILE"))
+	if filePath == "" {
+		return nil
+	}
+	b, err := os.ReadFile(filePath)
+	if err != nil {
+		return fmt.Errorf("failed to read DATABASE_URL_FILE: %w", err)
+	}
+	dsn := strings.TrimSpace(string(b))
+	if dsn == "" {
+		return fmt.Errorf("DATABASE_URL_FILE is empty")
+	}
+	return os.Setenv("DATABASE_URL", dsn)
+}
+
 // GetDatabaseURL returns the active database connection string.
 // In development, if unset, it falls back to the default local PostgreSQL connection string.
 // In all other environments (production, staging, unset, empty), it fails closed if DATABASE_URL is not set.
 func GetDatabaseURL() (string, error) {
+	if strings.TrimSpace(os.Getenv("DATABASE_URL")) == "" && strings.TrimSpace(os.Getenv("DATABASE_URL_FILE")) != "" {
+		if err := InitDatabaseURLFromFile(); err != nil {
+			return "", err
+		}
+	}
 	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	if dsn != "" {
 		return dsn, nil
@@ -75,6 +98,9 @@ func getDatabaseDSN() string {
 // It aborts startup if development conveniences or legacy authentication are enabled outside
 // of development, or if required database configurations or proxy CIDRs are missing/invalid.
 func ValidateStartupEnv() error {
+	if err := InitDatabaseURLFromFile(); err != nil {
+		return err
+	}
 	isDev := IsDevelopment()
 
 	if ParseBoolEnv(os.Getenv("BYOS_DEV_MODE")) && !isDev {

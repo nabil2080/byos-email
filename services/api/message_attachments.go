@@ -242,6 +242,7 @@ func messageAttachmentChunkHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	retReq.Header.Set("Content-Type", "application/json")
 	setStorageInternalAuth(retReq)
+	setStorageCapabilityAuth(retReq, "retrieve", userID, storageBoxID, "mailboxes/"+storageBoxID+"/")
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	retResp, err := client.Do(retReq)

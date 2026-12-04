@@ -95,6 +95,9 @@ type SupportStatsResponse struct {
 func RegisterTicketRoutes(mux *http.ServeMux, db *pgxpool.Pool, authMiddleware func(http.HandlerFunc) http.HandlerFunc) {
 	mux.HandleFunc("/admin/v1/tickets", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
+			if _, ok := RequireAdminCapability(w, r, "read"); !ok {
+				return
+			}
 			handleAdminListTickets(w, r, db)
 		} else {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -112,6 +115,9 @@ func RegisterTicketRoutes(mux *http.ServeMux, db *pgxpool.Pool, authMiddleware f
 
 		if parts[0] == "stats" {
 			if r.Method == http.MethodGet {
+				if _, ok := RequireAdminCapability(w, r, "read"); !ok {
+					return
+				}
 				handleAdminSupportStats(w, r, db)
 			} else {
 				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -129,8 +135,14 @@ func RegisterTicketRoutes(mux *http.ServeMux, db *pgxpool.Pool, authMiddleware f
 		if len(parts) == 1 {
 			switch r.Method {
 			case http.MethodGet:
+				if _, ok := RequireAdminCapability(w, r, "read"); !ok {
+					return
+				}
 				handleAdminGetTicketDetail(w, r, db, ticketUUID)
 			case http.MethodPatch, http.MethodPut, http.MethodPost:
+				if _, ok := RequireAdminCapability(w, r, "support_ticket_write"); !ok {
+					return
+				}
 				handleAdminUpdateTicket(w, r, db, ticketUUID)
 			default:
 				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -142,14 +154,23 @@ func RegisterTicketRoutes(mux *http.ServeMux, db *pgxpool.Pool, authMiddleware f
 		switch subAction {
 		case "messages":
 			if r.Method == http.MethodPost {
+				if _, ok := RequireAdminCapability(w, r, "support_ticket_write"); !ok {
+					return
+				}
 				handleAdminAddMessage(w, r, db, ticketUUID)
 			} else if r.Method == http.MethodGet {
+				if _, ok := RequireAdminCapability(w, r, "read"); !ok {
+					return
+				}
 				handleAdminGetTicketMessages(w, r, db, ticketUUID)
 			} else {
 				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			}
 		case "typing":
 			if r.Method == http.MethodPost {
+				if _, ok := RequireAdminCapability(w, r, "support_ticket_write"); !ok {
+					return
+				}
 				handleAdminRecordTyping(w, r, db, ticketUUID)
 			} else {
 				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -161,6 +182,9 @@ func RegisterTicketRoutes(mux *http.ServeMux, db *pgxpool.Pool, authMiddleware f
 
 	mux.HandleFunc("/admin/v1/support-agents", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
+			if _, ok := RequireAdminCapability(w, r, "read"); !ok {
+				return
+			}
 			handleAdminListAgents(w, r, db)
 		} else {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -169,6 +193,9 @@ func RegisterTicketRoutes(mux *http.ServeMux, db *pgxpool.Pool, authMiddleware f
 
 	mux.HandleFunc("/admin/v1/support/stats", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
+			if _, ok := RequireAdminCapability(w, r, "read"); !ok {
+				return
+			}
 			handleAdminSupportStats(w, r, db)
 		} else {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -500,17 +527,9 @@ func handleAdminAddMessage(w http.ResponseWriter, r *http.Request, db *pgxpool.P
 		visibility = "internal"
 	}
 
-	authorName := "Support Agent"
-	if req.AuthorName != nil && strings.TrimSpace(*req.AuthorName) != "" {
-		authorName = strings.TrimSpace(*req.AuthorName)
-	}
-
-	authorUUID := uuid.New()
-	if req.AuthorID != nil {
-		if parsed, err := uuid.Parse(*req.AuthorID); err == nil {
-			authorUUID = parsed
-		}
-	}
+	identity, _ := GetAgentIdentity(r.Context())
+	authorName := ResolveActorDisplayName(identity)
+	authorUUID := ResolveActorUUID(identity)
 
 	// Begin transaction
 	tx, err := db.Begin(r.Context())
@@ -570,7 +589,7 @@ func handleAdminAddMessage(w http.ResponseWriter, r *http.Request, db *pgxpool.P
 	if visibility == "internal" {
 		actionType = "agent_internal_note"
 	}
-	metaJSON, _ := json.Marshal(map[string]any{
+	metaJSON := EnrichAuditMetadata(identity, map[string]any{
 		"ticket_id":  ticketID.String(),
 		"message_id": msgID.String(),
 		"visibility": visibility,
@@ -700,8 +719,9 @@ func handleAdminUpdateTicket(w http.ResponseWriter, r *http.Request, db *pgxpool
 	}
 
 	// Insert audit record
-	actorUUID := uuid.New()
-	metaJSON, _ := json.Marshal(auditChanges)
+	identity, _ := GetAgentIdentity(r.Context())
+	actorUUID := ResolveActorUUID(identity)
+	metaJSON := EnrichAuditMetadata(identity, auditChanges)
 	_, _ = tx.Exec(r.Context(), `
 		INSERT INTO support_audit_logs (actor_uuid, admin_actor_uuid, action_type, metadata)
 		VALUES ($1, $1, 'ticket_state_update', $2)

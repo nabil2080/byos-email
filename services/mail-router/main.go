@@ -32,8 +32,27 @@ type Config struct {
 	Port               string
 	HealthPort         string
 	CryptoWorkerURL    string
+	CryptoInternalKey  string
 	StorageWorkerURL   string
 	StorageInternalKey string
+}
+
+// loadCryptoInternalKey reads the shared secret presented to crypto-worker
+// as X-Internal-Key (C693-HIGH-01). Provisioned via CRYPTO_WORKER_INTERNAL_KEY
+// or CRYPTO_WORKER_INTERNAL_KEY_FILE (default /run/secrets/crypto_worker_internal_key).
+func loadCryptoInternalKey() string {
+	if v := strings.TrimSpace(os.Getenv("CRYPTO_WORKER_INTERNAL_KEY")); v != "" {
+		return v
+	}
+	path := strings.TrimSpace(os.Getenv("CRYPTO_WORKER_INTERNAL_KEY_FILE"))
+	if path == "" {
+		path = "/run/secrets/crypto_worker_internal_key"
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
 }
 
 // loadStorageInternalKey reads the shared secret presented to storage-worker
@@ -140,6 +159,7 @@ type cryptoEncryptResponse struct {
 
 type storageStoreRequest struct {
 	ObjectKey string            `json:"object_key"`
+	MailboxID string            `json:"mailbox_id"`
 	Data      []byte            `json:"data"`
 	Metadata  map[string]string `json:"metadata"`
 }
@@ -166,8 +186,12 @@ func main() {
 		Port:               envOrDefault("MAIL_ROUTER_PORT", "8081"),
 		HealthPort:         envOrDefault("MAIL_ROUTER_HEALTH_PORT", "8082"),
 		CryptoWorkerURL:    strings.TrimRight(envOrDefault("CRYPTO_WORKER_URL", "http://localhost:8084"), "/"),
+		CryptoInternalKey:  loadCryptoInternalKey(),
 		StorageWorkerURL:   strings.TrimRight(envOrDefault("STORAGE_WORKER_URL", "http://localhost:8083"), "/"),
 		StorageInternalKey: loadStorageInternalKey(),
+	}
+	if err := ValidateStorageCapabilityStartup(); err != nil {
+		log.Fatalf("[FATAL] storage capability configuration error: %v", err)
 	}
 
 	ctx := context.Background()
@@ -676,6 +700,7 @@ func (a *App) processRecipient(ctx context.Context, envelopeFrom, recipient stri
 func (a *App) storeCiphertext(ctx context.Context, objectKey string, ciphertext []byte, mailboxID string, messageSeq int64) error {
 	payload := storageStoreRequest{
 		ObjectKey: objectKey,
+		MailboxID: mailboxID,
 		Data:      ciphertext,
 		Metadata: map[string]string{
 			"mailbox_id":   mailboxID,
@@ -683,10 +708,19 @@ func (a *App) storeCiphertext(ctx context.Context, objectKey string, ciphertext 
 			"content_type": "application/octet-stream",
 		},
 	}
-	var resp map[string]string
-	if err := postJSON(ctx, a.httpClient, a.cfg.StorageWorkerURL+"/api/store", payload, &resp, map[string]string{
+	headers := map[string]string{
 		"X-Internal-Key": a.cfg.StorageInternalKey,
-	}); err != nil {
+	}
+	capTok, capErr := mintMailRouterStorageCapability(mailboxID, "mailboxes/"+mailboxID+"/")
+	if capErr != nil {
+		if isStorageCapabilityRequired() {
+			return fmt.Errorf("mint storage capability: %w", capErr)
+		}
+	} else if capTok != "" {
+		headers["X-Storage-Capability"] = capTok
+	}
+	var resp map[string]string
+	if err := postJSON(ctx, a.httpClient, a.cfg.StorageWorkerURL+"/api/store", payload, &resp, headers); err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "storage_disconnected") {
 			return ErrStorageDisconnected
 		}
@@ -708,7 +742,11 @@ func (a *App) encryptMessage(ctx context.Context, route mailboxRoute, messageSeq
 		payload.MailboxXWingPublicKey = base64.StdEncoding.EncodeToString(route.MailboxXWingPK)
 	}
 	var resp cryptoEncryptResponse
-	if err := postJSON(ctx, a.httpClient, a.cfg.CryptoWorkerURL+"/v1/encrypt", payload, &resp, nil); err != nil {
+	var cryptoHeaders map[string]string
+	if a.cfg.CryptoInternalKey != "" {
+		cryptoHeaders = map[string]string{"X-Internal-Key": a.cfg.CryptoInternalKey}
+	}
+	if err := postJSON(ctx, a.httpClient, a.cfg.CryptoWorkerURL+"/v1/encrypt", payload, &resp, cryptoHeaders); err != nil {
 		return cryptoEncryptResponse{}, fmt.Errorf("crypto-worker encrypt: %w", err)
 	}
 	if resp.Ciphertext == "" || resp.ContentKeyHPKEWrapped == "" || resp.EncryptionIV == "" || resp.BundleHash == "" {

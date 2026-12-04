@@ -16,7 +16,7 @@ services:
   api:
     container_name: byos-test-c631-api
     ports: !override
-      - "127.0.0.1:18080:8080"
+      - "127.0.0.1:${DISPOSABLE_API_HOST_PORT:-28080}:8080"
 
   outbound-worker:
     container_name: byos-test-c631-outbound-worker

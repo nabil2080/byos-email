@@ -9,18 +9,67 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
+
+var (
+	testCapPubKey  ed25519.PublicKey
+	testCapPrivKey ed25519.PrivateKey
+	testCapSeq     atomic.Int64
+)
+
+func init() {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	testCapPubKey = pub
+	testCapPrivKey = priv
+}
+
+func testCapPublicKeysJSON() string {
+	b, _ := json.Marshal(map[string]string{
+		"api": base64.StdEncoding.EncodeToString(testCapPubKey),
+	})
+	return string(b)
+}
+
+func mintTestCap(op, mailboxID, prefix string) string {
+	now := time.Now().Unix()
+	claims := StorageCapabilityClaims{
+		V:         1,
+		JTI:       fmt.Sprintf("test-jti-%d", testCapSeq.Add(1)),
+		Iss:       "api",
+		Aud:       StorageCapabilityAudience,
+		Sub:       "test-user",
+		MailboxID: mailboxID,
+		Op:        op,
+		Prefix:    prefix,
+		Iat:       now,
+		Exp:       now + 60,
+	}
+	pb, _ := json.Marshal(claims)
+	pb64 := base64.RawURLEncoding.EncodeToString(pb)
+	sig := ed25519.Sign(testCapPrivKey, []byte(pb64))
+	return pb64 + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
 
 func testWorker(t *testing.T) *StorageWorker {
 	t.Helper()
 	t.Setenv("STORAGE_WORKER_INTERNAL_KEY", "test-internal-key")
+	t.Setenv("STORAGE_CAPABILITY_PUBLIC_KEYS", testCapPublicKeysJSON())
 	mock, err := NewMockDriveStorage(t.TempDir())
 	if err != nil {
 		t.Fatalf("mock storage: %v", err)
@@ -28,14 +77,15 @@ func testWorker(t *testing.T) *StorageWorker {
 	return &StorageWorker{defaultStorage: mock, defaultBucket: "test-bucket", dbURL: ""}
 }
 
-func doStore(t *testing.T, w *StorageWorker, objectKey string, data []byte, key string) *httptest.ResponseRecorder {
+func doStore(t *testing.T, w *StorageWorker, mailboxID, objectKey string, data []byte, key string) *httptest.ResponseRecorder {
 	t.Helper()
-	payload, _ := json.Marshal(StoreRequest{ObjectKey: objectKey, Data: data})
+	payload, _ := json.Marshal(StoreRequest{MailboxID: mailboxID, ObjectKey: objectKey, Data: data})
 	req := httptest.NewRequest(http.MethodPost, "/api/store", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
 	if key != "" {
 		req.Header.Set("X-Internal-Key", key)
 	}
+	req.Header.Set(StorageCapabilityHeader, mintTestCap("store", mailboxID, "mailboxes/"+mailboxID+"/"))
 	rec := httptest.NewRecorder()
 	w.storeHandler(rec, req)
 	return rec
@@ -50,19 +100,21 @@ func doStoreOctetStream(t *testing.T, w *StorageWorker, objectKey string, data [
 	if key != "" {
 		req.Header.Set("X-Internal-Key", key)
 	}
+	req.Header.Set(StorageCapabilityHeader, mintTestCap("store", mailboxID, "mailboxes/"+mailboxID+"/"))
 	rec := httptest.NewRecorder()
 	w.storeHandler(rec, req)
 	return rec
 }
 
-func doRetrieve(t *testing.T, w *StorageWorker, objectKey, key string) *httptest.ResponseRecorder {
+func doRetrieve(t *testing.T, w *StorageWorker, mailboxID, objectKey, key string) *httptest.ResponseRecorder {
 	t.Helper()
-	payload, _ := json.Marshal(RetrieveRequest{ObjectKey: objectKey})
+	payload, _ := json.Marshal(RetrieveRequest{MailboxID: mailboxID, ObjectKey: objectKey})
 	req := httptest.NewRequest(http.MethodPost, "/api/retrieve", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
 	if key != "" {
 		req.Header.Set("X-Internal-Key", key)
 	}
+	req.Header.Set(StorageCapabilityHeader, mintTestCap("retrieve", mailboxID, "mailboxes/"+mailboxID+"/"))
 	rec := httptest.NewRecorder()
 	w.retrieveHandler(rec, req)
 	return rec
@@ -70,15 +122,16 @@ func doRetrieve(t *testing.T, w *StorageWorker, objectKey, key string) *httptest
 
 func TestStoreRetrieveDeleteRoundTrip(t *testing.T) {
 	w := testWorker(t)
-	const objectKey = "roundtrip/msg-001.enc"
+	const mailboxID = "test-mailbox"
+	const objectKey = "mailboxes/" + mailboxID + "/roundtrip/msg-001.enc"
 	original := []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0xAA, 0xFF, 0x00, 0x10, 0x20}
 
-	stored := doStore(t, w, objectKey, original, "test-internal-key")
+	stored := doStore(t, w, mailboxID, objectKey, original, "test-internal-key")
 	if stored.Code != http.StatusOK {
 		t.Fatalf("store status = %d, want 200: %s", stored.Code, stored.Body.String())
 	}
 
-	got := doRetrieve(t, w, objectKey, "test-internal-key")
+	got := doRetrieve(t, w, mailboxID, objectKey, "test-internal-key")
 	if got.Code != http.StatusOK {
 		t.Fatalf("retrieve status = %d, want 200: %s", got.Code, got.Body.String())
 	}
@@ -93,17 +146,18 @@ func TestStoreRetrieveDeleteRoundTrip(t *testing.T) {
 		t.Fatalf("size = %d, want %d", rr.Size, len(original))
 	}
 
-	delPayload, _ := json.Marshal(map[string]string{"object_key": objectKey})
+	delPayload, _ := json.Marshal(map[string]string{"mailbox_id": mailboxID, "object_key": objectKey})
 	delReq := httptest.NewRequest(http.MethodPost, "/api/delete", bytes.NewReader(delPayload))
 	delReq.Header.Set("Content-Type", "application/json")
 	delReq.Header.Set("X-Internal-Key", "test-internal-key")
+	delReq.Header.Set(StorageCapabilityHeader, mintTestCap("delete", mailboxID, "mailboxes/"+mailboxID+"/"))
 	delRec := httptest.NewRecorder()
 	w.deleteHandler(delRec, delReq)
 	if delRec.Code != http.StatusOK {
 		t.Fatalf("delete status = %d, want 200: %s", delRec.Code, delRec.Body.String())
 	}
 
-	gone := doRetrieve(t, w, objectKey, "test-internal-key")
+	gone := doRetrieve(t, w, mailboxID, objectKey, "test-internal-key")
 	if gone.Code == http.StatusOK {
 		t.Fatal("retrieve after delete must fail")
 	}
@@ -111,7 +165,7 @@ func TestStoreRetrieveDeleteRoundTrip(t *testing.T) {
 
 func TestRetrieveMissingObjectFails(t *testing.T) {
 	w := testWorker(t)
-	rec := doRetrieve(t, w, "nope/missing.enc", "test-internal-key")
+	rec := doRetrieve(t, w, "test-mailbox", "mailboxes/test-mailbox/nope/missing.enc", "test-internal-key")
 	if rec.Code == http.StatusOK {
 		t.Fatal("missing object must not return 200")
 	}
@@ -120,12 +174,12 @@ func TestRetrieveMissingObjectFails(t *testing.T) {
 func TestInternalKeyEnforced(t *testing.T) {
 	w := testWorker(t)
 	// Wrong key -> 403.
-	rec := doStore(t, w, "k", []byte{0x01}, "wrong-key")
+	rec := doStore(t, w, "test-mailbox", "mailboxes/test-mailbox/k", []byte{0x01}, "wrong-key")
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("wrong key status = %d, want 403", rec.Code)
 	}
 	// Missing key -> 403 (secret is configured in this test).
-	rec = doRetrieve(t, w, "k", "")
+	rec = doRetrieve(t, w, "test-mailbox", "mailboxes/test-mailbox/k", "")
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("missing key status = %d, want 403", rec.Code)
 	}
@@ -142,7 +196,7 @@ func TestStoreOctetStreamVariants(t *testing.T) {
 		t.Fatalf("store status = %d, want 200: %s", stored.Code, stored.Body.String())
 	}
 
-	got := doRetrieve(t, w, objectKey, "test-internal-key")
+	got := doRetrieve(t, w, "test-mailbox", objectKey, "test-internal-key")
 	if got.Code != http.StatusOK {
 		t.Fatalf("retrieve status = %d, want 200: %s", got.Code, got.Body.String())
 	}
@@ -157,6 +211,7 @@ func TestStoreOctetStreamVariants(t *testing.T) {
 
 func TestUnreachableMinIOFailsWithoutTmpFallback(t *testing.T) {
 	t.Setenv("STORAGE_WORKER_INTERNAL_KEY", "test-internal-key")
+	t.Setenv("STORAGE_CAPABILITY_PUBLIC_KEYS", testCapPublicKeysJSON())
 
 	// 1. Storage worker with S3 storage pointing to unreachable MinIO port
 	unreachableS3, err := NewS3Storage("127.0.0.1:54321", "baduser", "badpass", "byos-mailbox", "", true)
@@ -198,6 +253,7 @@ func TestUnreachableMinIOFailsWithoutTmpFallback(t *testing.T) {
 
 func TestNilStorageBackendFailsWithoutFallback(t *testing.T) {
 	t.Setenv("STORAGE_WORKER_INTERNAL_KEY", "test-internal-key")
+	t.Setenv("STORAGE_CAPABILITY_PUBLIC_KEYS", testCapPublicKeysJSON())
 
 	// When default storage is nil (e.g., initial S3 connection failed)
 	w := &StorageWorker{
@@ -250,14 +306,15 @@ func TestNotesStorageListRoundTrip(t *testing.T) {
 	data := []byte{0x01, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC}
 
 	// Store note object
-	stored := doStore(t, w, objectKey, data, "test-internal-key")
+	stored := doStore(t, w, mailboxID, objectKey, data, "test-internal-key")
 	if stored.Code != http.StatusOK {
 		t.Fatalf("store status = %d, want 200: %s", stored.Code, stored.Body.String())
 	}
 
 	// List objects under mailbox notes prefix
-	listReq := httptest.NewRequest(http.MethodGet, "/api/list?prefix=mailboxes/"+mailboxID+"/notes/", nil)
+	listReq := httptest.NewRequest(http.MethodGet, "/api/list?mailbox_id="+mailboxID+"&prefix=mailboxes/"+mailboxID+"/notes/", nil)
 	listReq.Header.Set("X-Internal-Key", "test-internal-key")
+	listReq.Header.Set(StorageCapabilityHeader, mintTestCap("list", mailboxID, "mailboxes/"+mailboxID+"/"))
 	listRec := httptest.NewRecorder()
 	w.listHandler(listRec, listReq)
 

@@ -912,6 +912,9 @@ func logoutHandler(w http.ResponseWriter, r *http.Request) {
 			auditLog(ctx, conn, orgID, userID, "logout", "user", userID, nil)
 		}
 		_, _ = conn.Exec(ctx, `UPDATE sessions SET revoked_at=now() WHERE token_hash=$1`, tokenHash)
+		if userID != "" {
+			_, _ = conn.Exec(ctx, `DELETE FROM auth_challenges WHERE user_id=$1 AND challenge_type IN ('step_up_mfa', 'webauthn_step_up')`, userID)
+		}
 	}
 	if len(tokenHash) > 0 {
 		revokeAllMailboxesForSession(tokenHash)

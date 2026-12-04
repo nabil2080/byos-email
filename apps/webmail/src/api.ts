@@ -1448,10 +1448,20 @@ export async function setupTOTP(): Promise<TOTPSetupResponse> {
   });
 }
 
-export async function verifyTOTP(secret: string, code: string): Promise<{ valid: boolean; error?: string }> {
+export async function verifyTOTP(
+  secret: string,
+  code: string,
+  currentPassword?: string,
+  oldMfaCode?: string
+): Promise<{ valid: boolean; error?: string }> {
   return apiRequest<{ valid: boolean; error?: string }>("/v1/auth/2fa/totp/verify", {
     method: "POST",
-    body: JSON.stringify({ secret, code }),
+    body: JSON.stringify({
+      secret,
+      code,
+      ...(currentPassword ? { current_password: currentPassword } : {}),
+      ...(oldMfaCode ? { old_mfa_code: oldMfaCode } : {}),
+    }),
   });
 }
 
@@ -1775,10 +1785,14 @@ export async function fetchPasskeyStepUpOptions(): Promise<PasskeyLoginOptionsRe
   return apiRequest<PasskeyLoginOptionsResponse>("/v1/auth/passkeys/step-up-options");
 }
 
-export async function verifyPasskeyStepUp(payload: any): Promise<{ success: boolean; step_up_token: string }> {
+export async function verifyPasskeyStepUp(
+  payload: any,
+  purpose?: "passkey_delete" | "password_change" | "totp_replace" | "recovery_reset"
+): Promise<{ success: boolean; step_up_token: string }> {
+  const body = purpose ? { credential: payload, purpose } : payload;
   return apiRequest<{ success: boolean; step_up_token: string }>("/v1/auth/passkeys/step-up-verify", {
     method: "POST",
-    body: JSON.stringify(payload),
+    body: JSON.stringify(body),
   });
 }
 
@@ -1786,9 +1800,13 @@ export async function listPasskeys(): Promise<UserPasskey[]> {
   return apiRequest<UserPasskey[]>("/v1/auth/passkeys");
 }
 
-export async function deletePasskey(id: string): Promise<void> {
+export async function deletePasskey(
+  id: string,
+  auth?: { password?: string; mfaCode?: string }
+): Promise<void> {
   return apiRequest<void>(`/v1/auth/passkeys/${id}`, {
     method: "DELETE",
+    ...(auth ? { body: JSON.stringify({ password: auth.password || "", mfa_code: auth.mfaCode || "" }) } : {}),
   });
 }
 

@@ -30,6 +30,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -137,8 +138,18 @@ func checkAuth(ctx context.Context, w http.ResponseWriter, r *http.Request, allo
 	return true
 }
 
-func auditLog(ctx context.Context, conn *pgx.Conn, orgID, userID, action, resourceType, resourceID string, details map[string]interface{}) {
+func auditLog(ctx context.Context, exec queryExecer, orgID, userID, action, resourceType, resourceID string, details map[string]interface{}) {
+	if exec == nil {
+		return
+	}
+	if orgID == "" && userID != "" {
+		var resolvedOrg string
+		if err := exec.QueryRow(ctx, `SELECT org_id::text FROM users WHERE id=$1`, userID).Scan(&resolvedOrg); err == nil {
+			orgID = resolvedOrg
+		}
+	}
 	if orgID == "" {
+		log.Printf("[AUDIT_SKIPPED] action=%s resource_type=%s user_id=%s: org_id is required by audit_log.org_id NOT NULL constraint", action, resourceType, userID)
 		return
 	}
 	var detailsJSON []byte
@@ -146,14 +157,16 @@ func auditLog(ctx context.Context, conn *pgx.Conn, orgID, userID, action, resour
 		detailsJSON, _ = json.Marshal(details)
 	}
 	var uid *string
-	if userID != "" {
+	if _, err := uuid.Parse(userID); err == nil {
 		uid = &userID
 	}
 	var rid *string
-	if resourceID != "" {
+	if _, err := uuid.Parse(resourceID); err == nil {
 		rid = &resourceID
 	}
-	_, _ = conn.Exec(ctx, `INSERT INTO audit_log (org_id, user_id, action, resource_type, resource_id, details) VALUES ($1, $2, $3, $4, $5, $6)`, orgID, uid, action, resourceType, rid, detailsJSON)
+	if _, err := exec.Exec(ctx, `INSERT INTO audit_log (org_id, user_id, action, resource_type, resource_id, details) VALUES ($1, $2, $3, $4, $5, $6)`, orgID, uid, action, resourceType, rid, detailsJSON); err != nil {
+		log.Printf("[AUDIT_ERROR] action=%s user_id=%s org_id=%s: %v", action, userID, orgID, err)
+	}
 }
 
 func organizationMembersHandler(w http.ResponseWriter, r *http.Request) {

@@ -705,7 +705,15 @@ func TestMFAConsistencyAndPasskeyPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reqDel := httptest.NewRequest(http.MethodDelete, "/v1/auth/passkeys/"+pkID, nil)
+	stepTok, err := generateRandomBase64URL(32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO auth_challenges (user_id, challenge_type, challenge_token, destination, expires_at) VALUES ($1, 'step_up_mfa', $2, 'passkey', NOW() + INTERVAL '5 minutes')`, memberID, stepTok); err != nil {
+		t.Fatal(err)
+	}
+	delBody := bytes.NewReader([]byte(`{"password":"` + testPwd + `","mfa_code":"` + stepTok + `"}`))
+	reqDel := httptest.NewRequest(http.MethodDelete, "/v1/auth/passkeys/"+pkID, delBody)
 	reqDel.SetPathValue("id", pkID)
 	reqDel.AddCookie(&http.Cookie{Name: "byos_session", Value: memberToken})
 	recDel := httptest.NewRecorder()

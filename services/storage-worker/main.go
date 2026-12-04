@@ -14,10 +14,12 @@ import (
 	"io"
 	"log"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -258,19 +260,90 @@ func (g *GoogleDriveStorage) TestConnection(ctx context.Context) error {
 type S3Storage struct {
 	client *minio.Client
 	bucket string
+	secure bool
+}
+
+func isLocalDevS3Host(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "minio" || strings.HasSuffix(h, ".local")
+}
+
+func resolveS3EndpointAndTLS(endpoint string, config map[string]interface{}) (string, bool, error) {
+	raw := strings.TrimSpace(endpoint)
+	if raw == "" {
+		return "", false, errors.New("s3 endpoint required")
+	}
+	isDev := strings.EqualFold(strings.TrimSpace(os.Getenv("BYOS_ENV")), "development")
+
+	var cleanEndpoint string
+	var host string
+	secure := true
+	explicitScheme := false
+
+	if strings.HasPrefix(strings.ToLower(raw), "http://") || strings.HasPrefix(strings.ToLower(raw), "https://") {
+		explicitScheme = true
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" {
+			return "", false, fmt.Errorf("invalid s3 endpoint: %s", endpoint)
+		}
+		cleanEndpoint = u.Host
+		host = u.Hostname()
+		if strings.EqualFold(u.Scheme, "http") {
+			secure = false
+		}
+	} else {
+		cleanEndpoint = raw
+		if h, _, err := net.SplitHostPort(raw); err == nil {
+			host = h
+		} else {
+			host = raw
+		}
+	}
+
+	if config != nil {
+		for _, key := range []string{"use_ssl", "secure"} {
+			if v, ok := config[key]; ok {
+				if b, ok := v.(bool); ok {
+					if !b && explicitScheme && secure {
+						return "", false, errors.New("conflicting https endpoint and insecure config flag")
+					}
+					secure = b
+					explicitScheme = true
+				}
+			}
+		}
+	}
+
+	if !explicitScheme && isDev && isLocalDevS3Host(host) {
+		secure = false
+	}
+
+	if !secure && !(isDev && isLocalDevS3Host(host)) {
+		return "", false, errors.New("insecure HTTP S3 transport rejected outside development")
+	}
+
+	return cleanEndpoint, secure, nil
 }
 
 func NewS3Storage(endpoint, accessKey, secretKey, bucket, region string, pathStyle bool) (*S3Storage, error) {
+	return NewS3StorageWithConfig(endpoint, accessKey, secretKey, bucket, region, pathStyle, nil)
+}
+
+func NewS3StorageWithConfig(endpoint, accessKey, secretKey, bucket, region string, pathStyle bool, config map[string]interface{}) (*S3Storage, error) {
+	cleanEndpoint, secure, err := resolveS3EndpointAndTLS(endpoint, config)
+	if err != nil {
+		return nil, err
+	}
 	opts := &minio.Options{
 		Creds:  credentials.NewStaticV4(accessKey, secretKey, ""),
-		Secure: false,
+		Secure: secure,
 		Region: region,
 	}
 	// path_style is handled via BucketLookup
 	if pathStyle {
 		opts.BucketLookup = minio.BucketLookupPath
 	}
-	c, err := minio.New(endpoint, opts)
+	c, err := minio.New(cleanEndpoint, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -283,7 +356,7 @@ func NewS3Storage(endpoint, accessKey, secretKey, bucket, region string, pathSty
 	} else if !exists {
 		_ = c.MakeBucket(ctx, bucket, minio.MakeBucketOptions{Region: region})
 	}
-	return &S3Storage{client: c, bucket: bucket}, nil
+	return &S3Storage{client: c, bucket: bucket, secure: secure}, nil
 }
 
 func (s *S3Storage) PutObject(ctx context.Context, bucket, key string, r io.Reader, size int64) error {
@@ -491,9 +564,6 @@ func (m *MockDriveStorage) ListObjects(ctx context.Context, bucket, prefix strin
 		if prefix != "" && !strings.HasPrefix(rel, filepath.ToSlash(prefix)) {
 			// For mock, simple contains check
 			return nil
-			if false {
-				return nil
-			}
 		}
 		res = append(res, ObjectInfo{Key: rel, Size: info.Size(), LastModified: info.ModTime()})
 		return nil
@@ -573,7 +643,7 @@ func storageFromConfig(provider string, config map[string]interface{}) (Storage,
 				secretKey = "byosminio_dev_password"
 			}
 		}
-		return NewS3Storage(endpoint, accessKey, secretKey, bucket, region, pathStyle)
+		return NewS3StorageWithConfig(endpoint, accessKey, secretKey, bucket, region, pathStyle, config)
 	case "google_drive_mock":
 		root, _ := config["root"].(string)
 		if root == "" {
@@ -751,6 +821,9 @@ func main() {
 		port = "8083"
 	}
 
+	if err := ValidateStorageCapabilityStartup(); err != nil {
+		log.Fatalf("[FATAL] storage capability configuration error: %v", err)
+	}
 	log.Printf("Storage worker starting on port %s (default bucket %s)", port, bucket)
 	if loadInternalKey() == "" {
 		log.Printf("ERROR: STORAGE_WORKER_INTERNAL_KEY(_FILE) not configured; /api/* and /internal/* will refuse requests until it is set")
@@ -758,12 +831,70 @@ func main() {
 	log.Fatal(http.ListenAndServe(":"+port, nil))
 }
 
-func (w *StorageWorker) getStorageForMailbox(ctx context.Context, mailboxID string) (Storage, string, error) {
-	if mailboxID == "" {
-		if w.defaultStorage == nil {
-			return nil, "", errors.New("default storage backend unavailable")
+var validMailboxIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)
+
+func validateMailboxID(mailboxID string) (string, error) {
+	id := strings.TrimSpace(mailboxID)
+	if id == "" || !validMailboxIDPattern.MatchString(id) {
+		return "", errors.New("valid mailbox_id required")
+	}
+	return id, nil
+}
+
+func hasUnsafePathChars(s string) bool {
+	if s == "" || strings.HasPrefix(s, "/") || strings.Contains(s, "\\") || strings.Contains(s, "..") || strings.ContainsRune(s, '\x00') {
+		return true
+	}
+	if unescaped, err := url.PathUnescape(s); err == nil && unescaped != s {
+		if strings.HasPrefix(unescaped, "/") || strings.Contains(unescaped, "\\") || strings.Contains(unescaped, "..") || strings.ContainsRune(unescaped, '\x00') {
+			return true
 		}
-		return w.defaultStorage, w.defaultBucket, nil
+	}
+	return false
+}
+
+func validateMailboxObjectKey(mailboxID, objectKey string) (string, string, error) {
+	id, err := validateMailboxID(mailboxID)
+	if err != nil {
+		return "", "", err
+	}
+	key := strings.TrimSpace(objectKey)
+	if key == "" {
+		return "", "", errors.New("object_key required")
+	}
+	if hasUnsafePathChars(key) {
+		return "", "", errors.New("invalid object_key")
+	}
+	expectedPrefix := "mailboxes/" + id + "/"
+	if !strings.HasPrefix(key, expectedPrefix) || len(key) <= len(expectedPrefix) {
+		return "", "", errors.New("object_key must be within caller mailbox prefix")
+	}
+	return id, key, nil
+}
+
+func validateMailboxListPrefix(mailboxID, prefix string) (string, string, error) {
+	id, err := validateMailboxID(mailboxID)
+	if err != nil {
+		return "", "", err
+	}
+	expectedPrefix := "mailboxes/" + id + "/"
+	p := strings.TrimSpace(prefix)
+	if p == "" {
+		return id, expectedPrefix, nil
+	}
+	if hasUnsafePathChars(p) {
+		return "", "", errors.New("invalid prefix")
+	}
+	if !strings.HasPrefix(p, expectedPrefix) {
+		return "", "", errors.New("prefix must be within caller mailbox prefix")
+	}
+	return id, p, nil
+}
+
+func (w *StorageWorker) getStorageForMailbox(ctx context.Context, mailboxID string) (Storage, string, error) {
+	cleanMailboxID, err := validateMailboxID(mailboxID)
+	if err != nil {
+		return nil, "", err
 	}
 	// Lookup mailbox_storage -> storage_connections
 	conn, err := pgx.Connect(ctx, w.dbURL)
@@ -776,7 +907,7 @@ func (w *StorageWorker) getStorageForMailbox(ctx context.Context, mailboxID stri
 	}
 	defer conn.Close(ctx)
 	var storageConnID string
-	err = conn.QueryRow(ctx, `SELECT storage_connection_id::text FROM mailbox_storage WHERE mailbox_id=$1`, mailboxID).Scan(&storageConnID)
+	err = conn.QueryRow(ctx, `SELECT storage_connection_id::text FROM mailbox_storage WHERE mailbox_id=$1`, cleanMailboxID).Scan(&storageConnID)
 	if err != nil {
 		// No mapping, use default
 		if w.defaultStorage == nil {
@@ -904,24 +1035,25 @@ func (w *StorageWorker) storeHandler(resp http.ResponseWriter, req *http.Request
 			http.Error(resp, "Invalid request body", http.StatusBadRequest)
 			return
 		}
+		if strings.TrimSpace(storeReq.Bucket) != "" {
+			http.Error(resp, "bucket override is not allowed", http.StatusBadRequest)
+			return
+		}
 		objectKey = storeReq.ObjectKey
 		mailboxID = storeReq.MailboxID
 		reader = bytes.NewReader(storeReq.Data)
 		size = int64(len(storeReq.Data))
-		// SEC-004: no bucket override on store. The bucket always comes from
-		// the mailbox's storage connection (or the worker default), so even
-		// an authenticated caller cannot redirect writes to arbitrary buckets
-		// via X-Bucket/StoreRequest.Bucket.
 	}
+	_ = isOctetStream
 
-	// Validate object key and sizes before touching storage (BUG-002/SEC-002).
-	objectKey = strings.TrimSpace(objectKey)
-	if objectKey == "" {
-		http.Error(resp, "object_key required", http.StatusBadRequest)
+	// Validate mailbox scope, object key, and sizes before touching storage (C693-CRIT-03 / SEC-004).
+	var err error
+	mailboxID, objectKey, err = validateMailboxObjectKey(mailboxID, objectKey)
+	if err != nil {
+		http.Error(resp, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if strings.Contains(objectKey, "..") || strings.HasPrefix(objectKey, "/") || strings.Contains(objectKey, "\\") {
-		http.Error(resp, "invalid object_key", http.StatusBadRequest)
+	if !requireStorageCapability(resp, req, "store", mailboxID, objectKey) {
 		return
 	}
 	if size < 0 {
@@ -934,19 +1066,6 @@ func (w *StorageWorker) storeHandler(resp http.ResponseWriter, req *http.Request
 	const maxStoreObjectSize = 40 * 1024 * 1024
 	if size > maxStoreObjectSize {
 		http.Error(resp, "object exceeds maximum size limit of 40 MB", http.StatusRequestEntityTooLarge)
-		return
-	}
-	if strings.TrimSpace(mailboxID) != "" {
-		// Constrain writes to the caller's mailbox prefix to prevent
-		// arbitrary cross-mailbox object writes via forged headers.
-		expectedPrefix := "mailboxes/" + strings.TrimSpace(mailboxID) + "/"
-		if !strings.HasPrefix(objectKey, expectedPrefix) {
-			http.Error(resp, "object_key must be within caller mailbox prefix", http.StatusBadRequest)
-			return
-		}
-	} else if isOctetStream {
-		// Already rejected above; defensive: never allow unscoped raw writes.
-		http.Error(resp, "X-Mailbox-ID required", http.StatusBadRequest)
 		return
 	}
 
@@ -988,9 +1107,21 @@ func (w *StorageWorker) retrieveHandler(resp http.ResponseWriter, req *http.Requ
 		http.Error(resp, "Invalid request body", http.StatusBadRequest)
 		return
 	}
+	if strings.TrimSpace(retrieveReq.Bucket) != "" {
+		http.Error(resp, "bucket override is not allowed", http.StatusBadRequest)
+		return
+	}
+	mailboxID, objectKey, err := validateMailboxObjectKey(retrieveReq.MailboxID, retrieveReq.ObjectKey)
+	if err != nil {
+		http.Error(resp, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !requireStorageCapability(resp, req, "retrieve", mailboxID, objectKey) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(req.Context(), 30*time.Second)
 	defer cancel()
-	st, bucket, err := w.getStorageForMailbox(ctx, retrieveReq.MailboxID)
+	st, bucket, err := w.getStorageForMailbox(ctx, mailboxID)
 	if err != nil {
 		if errors.Is(err, ErrStorageDisconnected) {
 			resp.Header().Set("Content-Type", "application/json")
@@ -1005,10 +1136,7 @@ func (w *StorageWorker) retrieveHandler(resp http.ResponseWriter, req *http.Requ
 		http.Error(resp, "No storage available", http.StatusInternalServerError)
 		return
 	}
-	if retrieveReq.Bucket != "" {
-		bucket = retrieveReq.Bucket
-	}
-	rc, err := st.GetObject(ctx, bucket, retrieveReq.ObjectKey)
+	rc, err := st.GetObject(ctx, bucket, objectKey)
 	if err != nil {
 		http.Error(resp, fmt.Sprintf("Failed to retrieve object: %v", err), http.StatusInternalServerError)
 		return
@@ -1039,15 +1167,16 @@ func (w *StorageWorker) retrieveStreamHandler(resp http.ResponseWriter, req *htt
 		http.Error(resp, "Invalid request body", http.StatusBadRequest)
 		return
 	}
-	mailboxID := strings.TrimSpace(retrieveReq.MailboxID)
-	objectKey := strings.TrimSpace(retrieveReq.ObjectKey)
-	if mailboxID == "" || objectKey == "" {
-		http.Error(resp, "mailbox_id and object_key required", http.StatusBadRequest)
+	if strings.TrimSpace(retrieveReq.Bucket) != "" {
+		http.Error(resp, "bucket override is not allowed", http.StatusBadRequest)
 		return
 	}
-	expectedPrefix := "mailboxes/" + mailboxID + "/"
-	if !strings.HasPrefix(objectKey, expectedPrefix) || strings.Contains(objectKey, "..") {
-		http.Error(resp, "object_key must be within caller mailbox prefix", http.StatusBadRequest)
+	mailboxID, objectKey, err := validateMailboxObjectKey(retrieveReq.MailboxID, retrieveReq.ObjectKey)
+	if err != nil {
+		http.Error(resp, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !requireStorageCapability(resp, req, "retrieve_stream", mailboxID, objectKey) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(req.Context(), 180*time.Second)
@@ -1070,9 +1199,6 @@ func (w *StorageWorker) retrieveStreamHandler(resp http.ResponseWriter, req *htt
 	if st == nil {
 		http.Error(resp, "No storage available", http.StatusBadGateway)
 		return
-	}
-	if retrieveReq.Bucket != "" {
-		bucket = retrieveReq.Bucket
 	}
 	isNotFoundErr := func(e error) bool {
 		if e == nil {
@@ -1130,9 +1256,21 @@ func (w *StorageWorker) deleteHandler(resp http.ResponseWriter, req *http.Reques
 		http.Error(resp, "Invalid request body", http.StatusBadRequest)
 		return
 	}
+	if strings.TrimSpace(deleteReq.Bucket) != "" {
+		http.Error(resp, "bucket override is not allowed", http.StatusBadRequest)
+		return
+	}
+	mailboxID, objectKey, err := validateMailboxObjectKey(deleteReq.MailboxID, deleteReq.ObjectKey)
+	if err != nil {
+		http.Error(resp, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !requireStorageCapability(resp, req, "delete", mailboxID, objectKey) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(req.Context(), 30*time.Second)
 	defer cancel()
-	st, bucket, err := w.getStorageForMailbox(ctx, deleteReq.MailboxID)
+	st, bucket, err := w.getStorageForMailbox(ctx, mailboxID)
 	if err != nil {
 		if errors.Is(err, ErrStorageDisconnected) {
 			resp.Header().Set("Content-Type", "application/json")
@@ -1143,15 +1281,12 @@ func (w *StorageWorker) deleteHandler(resp http.ResponseWriter, req *http.Reques
 		http.Error(resp, fmt.Sprintf("Failed to get storage: %v", err), http.StatusInternalServerError)
 		return
 	}
-	if deleteReq.Bucket != "" {
-		bucket = deleteReq.Bucket
-	}
-	if err := st.DeleteObject(ctx, bucket, deleteReq.ObjectKey); err != nil {
+	if err := st.DeleteObject(ctx, bucket, objectKey); err != nil {
 		http.Error(resp, fmt.Sprintf("Failed to delete object: %v", err), http.StatusInternalServerError)
 		return
 	}
 	resp.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(resp).Encode(map[string]string{"status": "deleted", "object_key": deleteReq.ObjectKey})
+	json.NewEncoder(resp).Encode(map[string]string{"status": "deleted", "object_key": objectKey})
 }
 
 func (w *StorageWorker) listHandler(resp http.ResponseWriter, req *http.Request) {
@@ -1181,6 +1316,19 @@ func (w *StorageWorker) listHandler(resp http.ResponseWriter, req *http.Request)
 		mailboxID = body.MailboxID
 		bucket = body.Bucket
 	}
+	if strings.TrimSpace(bucket) != "" {
+		http.Error(resp, "bucket override is not allowed", http.StatusBadRequest)
+		return
+	}
+	var err error
+	mailboxID, prefix, err = validateMailboxListPrefix(mailboxID, prefix)
+	if err != nil {
+		http.Error(resp, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !requireStorageCapability(resp, req, "list", mailboxID, prefix) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(req.Context(), 30*time.Second)
 	defer cancel()
 	st, bucketResolved, err := w.getStorageForMailbox(ctx, mailboxID)
@@ -1193,9 +1341,6 @@ func (w *StorageWorker) listHandler(resp http.ResponseWriter, req *http.Request)
 		}
 		http.Error(resp, fmt.Sprintf("Failed to get storage: %v", err), http.StatusInternalServerError)
 		return
-	}
-	if bucket != "" {
-		bucketResolved = bucket
 	}
 	objs, err := st.ListObjects(ctx, bucketResolved, prefix)
 	if err != nil {
@@ -1227,9 +1372,21 @@ func (w *StorageWorker) headHandler(resp http.ResponseWriter, req *http.Request)
 		http.Error(resp, "Invalid request body", http.StatusBadRequest)
 		return
 	}
+	if strings.TrimSpace(r.Bucket) != "" {
+		http.Error(resp, "bucket override is not allowed", http.StatusBadRequest)
+		return
+	}
+	mailboxID, objectKey, err := validateMailboxObjectKey(r.MailboxID, r.ObjectKey)
+	if err != nil {
+		http.Error(resp, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !requireStorageCapability(resp, req, "head", mailboxID, objectKey) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(req.Context(), 10*time.Second)
 	defer cancel()
-	st, bucket, err := w.getStorageForMailbox(ctx, r.MailboxID)
+	st, bucket, err := w.getStorageForMailbox(ctx, mailboxID)
 	if err != nil {
 		if errors.Is(err, ErrStorageDisconnected) {
 			resp.Header().Set("Content-Type", "application/json")
@@ -1240,10 +1397,7 @@ func (w *StorageWorker) headHandler(resp http.ResponseWriter, req *http.Request)
 		http.Error(resp, fmt.Sprintf("Failed to get storage: %v", err), http.StatusInternalServerError)
 		return
 	}
-	if r.Bucket != "" {
-		bucket = r.Bucket
-	}
-	info, err := st.HeadObject(ctx, bucket, r.ObjectKey)
+	info, err := st.HeadObject(ctx, bucket, objectKey)
 	if err != nil {
 		http.Error(resp, fmt.Sprintf("Head failed: %v", err), http.StatusNotFound)
 		return
@@ -1430,6 +1584,9 @@ func (w *StorageWorker) migrateEncryptedHandler(resp http.ResponseWriter, req *h
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(resp, req.Body, 1<<20)).Decode(&r); err != nil {
 		http.Error(resp, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	if !requireStorageCapability(resp, req, "system:migrate", "", r.Prefix) {
 		return
 	}
 	dek, err := loadStorageDEK()

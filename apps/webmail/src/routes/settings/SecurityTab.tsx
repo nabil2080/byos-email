@@ -100,8 +100,18 @@ export const SecurityTab: Component<SecurityTabProps> = (props) => {
   const [totpModalOpen, setTotpModalOpen] = createSignal(false);
   const [totpSetupData, setTotpSetupData] = createSignal<TOTPSetupResponse | null>(null);
   const [totpCodeInput, setTotpCodeInput] = createSignal("");
+  const [totpReplacePassword, setTotpReplacePassword] = createSignal("");
+  const [totpReplaceOldCode, setTotpReplaceOldCode] = createSignal("");
   const [verifyingTOTP, setVerifyingTOTP] = createSignal(false);
   const [totpError, setTotpError] = createSignal<string | null>(null);
+
+  // Passkey removal reauthentication modal state
+  const [deletePasskeyTarget, setDeletePasskeyTarget] = createSignal<string | null>(null);
+  const [deletePasskeyPassword, setDeletePasskeyPassword] = createSignal("");
+  const [deletePasskeyMfaCode, setDeletePasskeyMfaCode] = createSignal("");
+  const [deletePasskeyError, setDeletePasskeyError] = createSignal<string | null>(null);
+  const [verifyingPasskeyForDelete, setVerifyingPasskeyForDelete] = createSignal(false);
+  const [passkeyDeleteStepUpVerified, setPasskeyDeleteStepUpVerified] = createSignal(false);
 
   // Disable 2FA modal state
   const [disableTotpModalOpen, setDisableTotpModalOpen] = createSignal(false);
@@ -273,15 +283,102 @@ export const SecurityTab: Component<SecurityTabProps> = (props) => {
     }
   }
 
-  async function handleDeletePasskey(id: string) {
-    if (!confirm("Are you sure you want to remove this passkey device?")) return;
-    setDeletingPasskeyId(id);
+  function handleDeletePasskey(id: string) {
+    setDeletePasskeyTarget(id);
+    setDeletePasskeyPassword("");
+    setDeletePasskeyMfaCode("");
+    setDeletePasskeyError(null);
+    setPasskeyDeleteStepUpVerified(false);
+  }
+
+  async function handleVerifyPasskeyForDelete() {
+    if (verifyingPasskeyForDelete()) return;
+    if (typeof window === "undefined" || !window.PublicKeyCredential) {
+      setDeletePasskeyError("WebAuthn / Passkeys are not supported by this browser.");
+      return;
+    }
+    if (window.location.hostname === "127.0.0.1") {
+      setDeletePasskeyError("Passkey verification requires accessing Webmail via 'localhost' rather than '127.0.0.1'.");
+      return;
+    }
+    setVerifyingPasskeyForDelete(true);
+    setDeletePasskeyError(null);
     try {
+      const opts = await fetchPasskeyStepUpOptions();
+      const effectiveRpId =
+        opts.rpId && (opts.rpId === window.location.hostname || window.location.hostname.endsWith("." + opts.rpId))
+          ? opts.rpId
+          : window.location.hostname;
+      const allowCreds = opts.allowCredentials?.map((c) => ({
+        id: base64URLToBuffer(c.id),
+        type: "public-key" as const,
+      }));
+      const assertion = (await navigator.credentials.get({
+        publicKey: {
+          challenge: base64URLToBuffer(opts.challenge),
+          rpId: effectiveRpId,
+          userVerification: (opts.userVerification || "required") as any,
+          timeout: opts.timeout || 60000,
+          allowCredentials: allowCreds && allowCreds.length > 0 ? allowCreds : undefined,
+        },
+      })) as PublicKeyCredential | null;
+
+      if (!assertion) {
+        throw new Error("Passkey verification was cancelled.");
+      }
+
+      const resp = assertion.response as AuthenticatorAssertionResponse;
+      const payload = {
+        id: assertion.id,
+        rawId: bufferToBase64URL(assertion.rawId),
+        type: assertion.type,
+        response: {
+          clientDataJSON: bufferToBase64URL(resp.clientDataJSON),
+          authenticatorData: bufferToBase64URL(resp.authenticatorData),
+          signature: bufferToBase64URL(resp.signature),
+          userHandle: resp.userHandle ? bufferToBase64URL(resp.userHandle) : undefined,
+        },
+      };
+
+      const verifyRes = await verifyPasskeyStepUp(payload, "passkey_delete");
+      if (!verifyRes.step_up_token) {
+        throw new Error("Passkey verification did not return a step-up authorization.");
+      }
+      setDeletePasskeyMfaCode(verifyRes.step_up_token);
+      setPasskeyDeleteStepUpVerified(true);
+    } catch (err: any) {
+      setPasskeyDeleteStepUpVerified(false);
+      if (err?.name === "NotAllowedError" || err?.message?.includes("cancelled")) {
+        setDeletePasskeyError("Passkey verification was cancelled or timed out.");
+      } else {
+        setDeletePasskeyError(err?.message || "Passkey verification failed.");
+      }
+    } finally {
+      setVerifyingPasskeyForDelete(false);
+    }
+  }
+
+  async function confirmDeletePasskey(e: Event) {
+    e.preventDefault();
+    const id = deletePasskeyTarget();
+    if (!id || !deletePasskeyPassword() || !deletePasskeyMfaCode().trim()) {
+      setDeletePasskeyError("Current password and MFA / step-up verification code are required.");
+      return;
+    }
+    setDeletingPasskeyId(id);
+    setDeletePasskeyError(null);
+    try {
+      await deletePasskey(id, {
+        password: deletePasskeyPassword(),
+        mfaCode: deletePasskeyMfaCode().trim(),
+      });
       const target = passkeys().find((p) => p.id === id);
       if (target && typeof window !== "undefined") {
         localStorage.removeItem(`byos_passkey_vault_${target.credential_id}`);
       }
-      await deletePasskey(id);
+      setDeletePasskeyTarget(null);
+      setDeletePasskeyPassword("");
+      setDeletePasskeyMfaCode("");
       showSuccess("Passkey removed.");
       await loadPasskeys();
       const tfa = await fetch2FAStatus().catch(() => null);
@@ -289,7 +386,7 @@ export const SecurityTab: Component<SecurityTabProps> = (props) => {
         setTwoFactor(tfa);
       }
     } catch (err: any) {
-      setError(err?.message || "Failed to remove passkey.");
+      setDeletePasskeyError(err?.message || "Failed to remove passkey.");
     } finally {
       setDeletingPasskeyId(null);
     }
@@ -817,6 +914,8 @@ export const SecurityTab: Component<SecurityTabProps> = (props) => {
   async function handleOpenTotpSetup() {
     setTotpError(null);
     setTotpCodeInput("");
+    setTotpReplacePassword("");
+    setTotpReplaceOldCode("");
     try {
       const data = await setupTOTP();
       setTotpSetupData(data);
@@ -829,16 +928,28 @@ export const SecurityTab: Component<SecurityTabProps> = (props) => {
   async function handleVerifyTotp(e: Event) {
     e.preventDefault();
     if (!totpSetupData() || !totpCodeInput()) return;
+    const isReplacement = Boolean(twoFactor()?.has_totp);
+    if (isReplacement && (!totpReplacePassword() || !totpReplaceOldCode().trim())) {
+      setTotpError("Current password and current authenticator (or step-up) code are required to replace 2FA.");
+      return;
+    }
     setVerifyingTOTP(true);
     setTotpError(null);
     try {
-      const res = await verifyTOTP(totpSetupData()!.secret, totpCodeInput().trim());
+      const res = await verifyTOTP(
+        totpSetupData()!.secret,
+        totpCodeInput().trim(),
+        isReplacement ? totpReplacePassword() : undefined,
+        isReplacement ? totpReplaceOldCode().trim() : undefined
+      );
       if (!res.valid) {
         throw new Error(res.error || "Invalid 6-digit verification code.");
       }
       setTotpModalOpen(false);
+      setTotpReplacePassword("");
+      setTotpReplaceOldCode("");
       setTwoFactor((prev) => (prev ? { ...prev, two_factor_enabled: true, has_totp: true } : null));
-      showSuccess("Authenticator App (2FA) successfully activated!");
+      showSuccess(isReplacement ? "Authenticator App (2FA) successfully replaced!" : "Authenticator App (2FA) successfully activated!");
     } catch (err: any) {
       setTotpError(err?.message || "Failed to verify authenticator code.");
     } finally {
@@ -1791,6 +1902,30 @@ export const SecurityTab: Component<SecurityTabProps> = (props) => {
               </div>
 
               <form onSubmit={handleVerifyTotp} class="space-y-3 pt-1">
+                <Show when={twoFactor()?.has_totp}>
+                  <div class="space-y-2 p-3 rounded-xl bg-[#F8F7F4] dark:bg-[#18191D] border border-[#E2DFD8] dark:border-[#2E3138]">
+                    <div class="text-[11px] font-semibold text-[#1A1B1E] dark:text-[#F3F4F6]">
+                      Reauthenticate with your current factor to replace TOTP:
+                    </div>
+                    <input
+                      type="password"
+                      required
+                      placeholder="Current account password"
+                      value={totpReplacePassword()}
+                      onInput={(e) => setTotpReplacePassword(e.currentTarget.value)}
+                      class="w-full px-3 py-2 rounded-xl border border-[#E2DFD8] dark:border-[#2E3138] bg-white dark:bg-[#1E2025] text-xs text-[#1A1B1E] dark:text-[#F3F4F6]"
+                    />
+                    <input
+                      type="text"
+                      required
+                      placeholder="Current 6-digit TOTP or passkey step-up token"
+                      value={totpReplaceOldCode()}
+                      onInput={(e) => setTotpReplaceOldCode(e.currentTarget.value)}
+                      class="w-full px-3 py-2 rounded-xl border border-[#E2DFD8] dark:border-[#2E3138] bg-white dark:bg-[#1E2025] text-xs font-mono text-[#1A1B1E] dark:text-[#F3F4F6]"
+                    />
+                  </div>
+                </Show>
+
                 <label class="block text-xs font-semibold text-[#1A1B1E] dark:text-[#F3F4F6]">
                   2. Enter the 6-digit code from your app:
                 </label>
@@ -1828,6 +1963,79 @@ export const SecurityTab: Component<SecurityTabProps> = (props) => {
                 </div>
               </form>
             </div>
+          </div>
+        </div>
+      </Show>
+
+      {/* 3b. Remove Passkey Reauthentication Modal */}
+      <Show when={deletePasskeyTarget()}>
+        <div class="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div class="bg-white dark:bg-[#1E2025] rounded-2xl border border-[#E2DFD8] dark:border-[#2E3138] shadow-xl max-w-md w-full p-6 space-y-4">
+            <h3 class="text-sm font-bold text-[#1A1B1E] dark:text-[#F3F4F6]">
+              Confirm Passkey Removal
+            </h3>
+            <p class="text-xs text-[#6B6E75] dark:text-[#9CA3AF]">
+              Removing a security key requires fresh password and MFA verification. If this is your final factor, 2-Step Verification will be disabled.
+            </p>
+            <Show when={deletePasskeyError()}>
+              <div class="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl">
+                {deletePasskeyError()}
+              </div>
+            </Show>
+            <form onSubmit={confirmDeletePasskey} class="space-y-3">
+              <input
+                type="password"
+                required
+                placeholder="Account password"
+                value={deletePasskeyPassword()}
+                onInput={(e) => setDeletePasskeyPassword(e.currentTarget.value)}
+                class="w-full px-3 py-2 rounded-xl border border-[#E2DFD8] dark:border-[#2E3138] bg-[#F8F7F4] dark:bg-[#18191D] text-xs text-[#1A1B1E] dark:text-[#F3F4F6]"
+              />
+              <Show when={passkeys().length > 0}>
+                <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#F8F7F4] dark:bg-[#18191D] border border-[#E2DFD8] dark:border-[#2E3138]">
+                  <span class="text-[11px] text-[#6B6E75] dark:text-[#9CA3AF]">
+                    {passkeyDeleteStepUpVerified()
+                      ? "Passkey verified (single-use authorization ready)"
+                      : "Use your registered passkey to authorize removal:"}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={verifyingPasskeyForDelete() || Boolean(deletingPasskeyId())}
+                    onClick={handleVerifyPasskeyForDelete}
+                    class="px-3 py-1.5 rounded-lg bg-[#A27561] text-white text-[11px] font-semibold hover:bg-[#8F6452] transition disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    {verifyingPasskeyForDelete() ? "Verifying…" : passkeyDeleteStepUpVerified() ? "Re-verify Passkey" : "Verify with Passkey"}
+                  </button>
+                </div>
+              </Show>
+              <input
+                type="text"
+                required
+                placeholder="6-digit TOTP code or passkey step-up token"
+                value={deletePasskeyMfaCode()}
+                onInput={(e) => {
+                  setDeletePasskeyMfaCode(e.currentTarget.value);
+                  setPasskeyDeleteStepUpVerified(false);
+                }}
+                class="w-full px-3 py-2 rounded-xl border border-[#E2DFD8] dark:border-[#2E3138] bg-[#F8F7F4] dark:bg-[#18191D] text-xs font-mono text-[#1A1B1E] dark:text-[#F3F4F6]"
+              />
+              <div class="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setDeletePasskeyTarget(null)}
+                  class="px-4 py-2 rounded-xl border border-[#E2DFD8] text-xs cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={Boolean(deletingPasskeyId())}
+                  class="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 transition disabled:opacity-50 cursor-pointer"
+                >
+                  {deletingPasskeyId() ? "Removing…" : "Remove Passkey"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       </Show>

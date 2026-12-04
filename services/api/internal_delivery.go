@@ -94,6 +94,7 @@ func storeInternalEnvelope(ctx context.Context, mailboxID, objectKey string, mes
 	if k := storageInternalKey(); k != "" {
 		req.Header.Set("X-Internal-Key", k)
 	}
+	setStorageCapabilityAuth(req, "store", "internal-delivery", mailboxID, "mailboxes/"+mailboxID+"/")
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
@@ -125,6 +126,7 @@ func checkChunkStorageExists(ctx context.Context, mailboxID, storageRef string) 
 	if k := storageInternalKey(); k != "" {
 		req.Header.Set("X-Internal-Key", k)
 	}
+	setStorageCapabilityAuth(req, "head", "internal-delivery", mailboxID, "mailboxes/"+mailboxID+"/")
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)

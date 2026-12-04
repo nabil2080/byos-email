@@ -8,7 +8,7 @@ const hstsHeader = process.env.BYOS_HSTS_PRELOAD === "true"
 
 const cspConnectSrc = process.env.NODE_ENV === "production" || process.env.BYOS_ENV === "production"
   ? "'self'"
-  : "'self' http://127.0.0.1:8080 http://localhost:8080";
+  : "'self' http://127.0.0.1:18080 http://localhost:18080";
 
 const SECURITY_HEADERS = {
   "X-Frame-Options": "DENY",
@@ -53,7 +53,7 @@ export default defineConfig({
       headers: SECURITY_HEADERS,
       proxy: {
         "/v1": {
-          target: process.env.PUBLIC_API_URL || "http://127.0.0.1:8080",
+          target: process.env.PUBLIC_API_URL || "http://127.0.0.1:18080",
           changeOrigin: true,
         },
       },

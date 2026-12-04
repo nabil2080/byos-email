@@ -618,6 +618,7 @@ func storeScheduledDraftEnvelope(ctx context.Context, mailboxID, objectKey strin
 	if k := storageInternalKey(); k != "" {
 		req.Header.Set("X-Internal-Key", k)
 	}
+	setStorageCapabilityAuth(req, "store", "outbound-draft", mailboxID, "mailboxes/"+mailboxID+"/")
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
@@ -654,6 +655,7 @@ func retrieveScheduledDraftEnvelope(ctx context.Context, mailboxID, objectKey st
 	if k := storageInternalKey(); k != "" {
 		req.Header.Set("X-Internal-Key", k)
 	}
+	setStorageCapabilityAuth(req, "retrieve", "outbound-draft", mailboxID, "mailboxes/"+mailboxID+"/")
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)

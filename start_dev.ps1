@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 Starts the BYOS Email development environment.
 
@@ -129,11 +129,11 @@ if ($dockerReady) {
         cmd.exe /c "docker compose -f infra/docker-compose.yml stop webmail control-plane public-site support-crm admin-api 2>nul"
         Write-Host "   Starting backend services (Docker)..." -ForegroundColor DarkGray
         cmd.exe /c "docker compose -f infra/docker-compose.yml up -d postgres redis minio api mail-router storage-worker crypto-worker outbound-worker inbound-bridge postfix rspamd minio-init mailpit 2>nul"
-        Write-Host "   Waiting for API health check (http://127.0.0.1:8080/health)..." -ForegroundColor DarkGray
+        Write-Host "   Waiting for API health check (http://127.0.0.1:18080/health)..." -ForegroundColor DarkGray
         $apiReady = $false
         for ($i = 0; $i -lt 30; $i++) {
             try {
-                $health = Invoke-RestMethod -Uri "http://127.0.0.1:8080/health" -TimeoutSec 2 -ErrorAction Stop
+                $health = Invoke-RestMethod -Uri "http://127.0.0.1:18080/health" -TimeoutSec 2 -ErrorAction Stop
                 if ($health.status -eq "ok") {
                     $apiReady = $true
                     break
@@ -144,7 +144,7 @@ if ($dockerReady) {
         if ($apiReady) {
             Write-Host "   Backend API is online and healthy!" -ForegroundColor Green
         } else {
-            Write-Host "   [!] Backend API is not responding on port 8080 yet. Check 'docker compose logs api'." -ForegroundColor Yellow
+            Write-Host "   [!] Backend API is not responding on port 18080 yet. Check 'docker compose logs api'." -ForegroundColor Yellow
         }
     }
 } else {

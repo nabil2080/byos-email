@@ -2,7 +2,7 @@ import { execSync } from "node:child_process";
 import crypto from "node:crypto";
 import * as wasm from "../apps/webmail/src/generated/crypto-core/byos_crypto_core.js";
 
-const API_BASE = "http://127.0.0.1:8080";
+const API_BASE = process.env.BYOS_API_URL || "http://127.0.0.1:18080";
 
 const Alice = {
   userId: "cccccccc-0000-0000-0000-000000000002",

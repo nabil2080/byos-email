@@ -627,6 +627,7 @@ func loadEncryptedMessageBody(ctx context.Context, conn *pgx.Conn, mailboxID, me
 	if k := storageInternalKey(); k != "" {
 		req.Header.Set("X-Internal-Key", k)
 	}
+	setStorageCapabilityAuth(req, "retrieve", "message-body-load", mailboxID, "mailboxes/"+mailboxID+"/")
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
@@ -1371,6 +1372,7 @@ func messageImportHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cryptoReq.Header.Set("Content-Type", "application/json")
+	setCryptoInternalAuth(cryptoReq)
 
 	cryptoClient := &http.Client{Timeout: 30 * time.Second}
 	cryptoResp, err := cryptoClient.Do(cryptoReq)
@@ -1431,6 +1433,7 @@ func messageImportHandler(w http.ResponseWriter, r *http.Request) {
 	if k := storageInternalKey(); k != "" {
 		storageReq.Header.Set("X-Internal-Key", k)
 	}
+	setStorageCapabilityAuth(storageReq, "store", userID, mailboxID, "mailboxes/"+mailboxID+"/")
 
 	storageClient := &http.Client{Timeout: 30 * time.Second}
 	storageResp, err := storageClient.Do(storageReq)
@@ -1595,6 +1598,7 @@ func messageItemHandler(w http.ResponseWriter, r *http.Request) {
 			if delReq != nil {
 				delReq.Header.Set("Content-Type", "application/json")
 				setStorageInternalAuth(delReq)
+				setStorageCapabilityAuth(delReq, "delete", userID, mailboxID, "mailboxes/"+mailboxID+"/")
 				_, _ = (&http.Client{Timeout: 5 * time.Second}).Do(delReq)
 			}
 		}
@@ -1694,6 +1698,7 @@ func emptyTrashHandler(w http.ResponseWriter, r *http.Request) {
 		if delReq != nil {
 			delReq.Header.Set("Content-Type", "application/json")
 			setStorageInternalAuth(delReq)
+			setStorageCapabilityAuth(delReq, "delete", userID, mailboxID, "mailboxes/"+mailboxID+"/")
 			_, _ = (&http.Client{Timeout: 5 * time.Second}).Do(delReq)
 		}
 	}

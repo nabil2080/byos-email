@@ -860,6 +860,27 @@ func passkeyStepUpVerifyHandler(w http.ResponseWriter, r *http.Request) {
 		WHERE credential_id = $2
 	`, int64(credential.Authenticator.SignCount), credIDB64)
 
+	purpose := "passkey"
+	if pRaw, ok := rawMap["purpose"]; ok && len(pRaw) > 0 {
+		var p string
+		if err := json.Unmarshal(pRaw, &p); err == nil {
+			p = strings.TrimSpace(p)
+			if p != "" {
+				switch p {
+				case "passkey", "passkey_delete", "password_change", "totp_replace", "recovery_reset", "recovery_methods_update":
+					purpose = p
+				default:
+					http.Error(w, "invalid step-up purpose", http.StatusBadRequest)
+					return
+				}
+			}
+		}
+	}
+	dest := purpose
+	if purpose != "passkey" {
+		dest = purpose + ":" + stepUpSessionBinding(r)
+	}
+
 	// Generate single-use step-up MFA token valid for 5 minutes
 	stepUpToken, err := generateRandomBase64URL(32)
 	if err != nil {
@@ -869,8 +890,8 @@ func passkeyStepUpVerifyHandler(w http.ResponseWriter, r *http.Request) {
 
 	_, err = conn.Exec(ctx, `
 		INSERT INTO auth_challenges (user_id, challenge_type, challenge_token, destination, expires_at)
-		VALUES ($1, 'step_up_mfa', $2, 'passkey', NOW() + INTERVAL '5 minutes')
-	`, userID, stepUpToken)
+		VALUES ($1, 'step_up_mfa', $2, $3, NOW() + INTERVAL '5 minutes')
+	`, userID, stepUpToken, dest)
 	if err != nil {
 		http.Error(w, "failed to record step-up authorization", http.StatusInternalServerError)
 		return
@@ -953,6 +974,32 @@ func passkeyItemHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var req struct {
+		Password string `json:"password"`
+		MFACode  string `json:"mfa_code"`
+	}
+	if r.Body != nil {
+		bodyBytes, _ := io.ReadAll(io.LimitReader(r.Body, 64*1024))
+		if len(bytes.TrimSpace(bodyBytes)) > 0 {
+			if err := json.Unmarshal(bodyBytes, &req); err != nil {
+				http.Error(w, "invalid request body", http.StatusBadRequest)
+				return
+			}
+		}
+	}
+	if req.Password == "" {
+		req.Password = r.Header.Get("X-BYOS-Password")
+	}
+	if req.MFACode == "" {
+		req.MFACode = r.Header.Get("X-BYOS-MFA-Code")
+	}
+	password := strings.TrimSpace(req.Password)
+	mfaCode := strings.TrimSpace(req.MFACode)
+	if password == "" || mfaCode == "" {
+		http.Error(w, "password and mfa_code (or passkey step_up_token) are required to remove a passkey", http.StatusForbidden)
+		return
+	}
+
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		dsn = "postgres://byos:byos_dev_password@localhost:5432/byos?sslmode=disable"
@@ -965,20 +1012,70 @@ func passkeyItemHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close(ctx)
 
-	res, err := conn.Exec(ctx, `DELETE FROM user_passkeys WHERE id=$1 AND user_id=$2`, passkeyID, userID)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		http.Error(w, "failed to start transaction", http.StatusInternalServerError)
+		return
+	}
+	defer tx.Rollback(ctx)
+
+	var pwdHash string
+	var totpSecret *string
+	err = tx.QueryRow(ctx, `
+		SELECT password_hash, totp_secret
+		FROM users
+		WHERE id=$1 AND is_active=true
+		FOR UPDATE
+	`, userID).Scan(&pwdHash, &totpSecret)
+	if err != nil {
+		http.Error(w, "user not found", http.StatusNotFound)
+		return
+	}
+	if !verifyPassword(pwdHash, password) {
+		_ = tx.Rollback(ctx)
+		auditLog(ctx, conn, "", userID, "passkey_delete_failed", "user_passkey", passkeyID, map[string]interface{}{"reason": "incorrect_password"})
+		http.Error(w, "incorrect password", http.StatusUnauthorized)
+		return
+	}
+
+	// Verify fresh MFA: either single-use step_up_mfa token (bound to passkey_delete+session or legacy 'passkey') OR active TOTP code
+	mfaValid := false
+	var chID string
+	expectedDest := "passkey_delete:" + stepUpSessionBinding(r)
+	if err := tx.QueryRow(ctx, `
+		DELETE FROM auth_challenges
+		WHERE user_id=$1 AND challenge_type='step_up_mfa'
+		  AND challenge_token=$2 AND expires_at > NOW()
+		  AND (destination IN ('passkey', 'totp') OR destination = $3)
+		RETURNING id::text
+	`, userID, mfaCode, expectedDest).Scan(&chID); err == nil {
+		mfaValid = true
+	} else if totpSecret != nil && *totpSecret != "" {
+		if consumed, terr := verifyAndConsumeTOTP(ctx, tx, userID, *totpSecret, mfaCode); terr == nil && consumed {
+			mfaValid = true
+		}
+	}
+	if !mfaValid {
+		_ = tx.Rollback(ctx)
+		auditLog(ctx, conn, "", userID, "passkey_delete_failed", "user_passkey", passkeyID, map[string]interface{}{"reason": "invalid_step_up"})
+		http.Error(w, "invalid or expired step-up verification", http.StatusUnauthorized)
+		return
+	}
+
+	res, err := tx.Exec(ctx, `DELETE FROM user_passkeys WHERE id=$1 AND user_id=$2`, passkeyID, userID)
 	if err != nil {
 		http.Error(w, "failed to delete passkey", http.StatusInternalServerError)
 		return
 	}
 	if res.RowsAffected() == 0 {
+		// Commit single-use step-up consumption so a verified token cannot be replayed on 404.
+		_ = tx.Commit(ctx)
 		http.Error(w, "passkey not found", http.StatusNotFound)
 		return
 	}
 
-	auditLog(ctx, conn, "", userID, "delete_passkey", "user_passkey", passkeyID, nil)
-
 	// Update two_factor_enabled based on remaining factors (has TOTP or remaining passkeys)
-	_, _ = conn.Exec(ctx, `
+	_, err = tx.Exec(ctx, `
 		UPDATE users
 		SET two_factor_enabled = (totp_secret IS NOT NULL AND totp_secret != '') OR (
 			(SELECT COUNT(*) FROM user_passkeys WHERE user_id = $1) > 0
@@ -986,6 +1083,26 @@ func passkeyItemHandler(w http.ResponseWriter, r *http.Request) {
 		updated_at = NOW()
 		WHERE id = $1
 	`, userID)
+	if err != nil {
+		http.Error(w, "failed to update 2fa status", http.StatusInternalServerError)
+		return
+	}
+
+	auditLog(ctx, tx, "", userID, "delete_passkey", "user_passkey", passkeyID, nil)
+
+	if err := tx.Commit(ctx); err != nil {
+		http.Error(w, "failed to commit passkey deletion", http.StatusInternalServerError)
+		return
+	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func stepUpSessionBinding(r *http.Request) string {
+	token := extractSessionToken(r)
+	if token == "" {
+		return "nosess"
+	}
+	h := hashToken(token)
+	return hex.EncodeToString(h[:8])
 }

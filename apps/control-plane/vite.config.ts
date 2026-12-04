@@ -11,11 +11,11 @@ export default defineConfig({
     allowedHosts: true,
     proxy: {
       "/v1": {
-        target: process.env.VITE_API_URL || "http://127.0.0.1:8080",
+        target: process.env.VITE_API_URL || "http://127.0.0.1:18080",
         changeOrigin: true,
       },
       "/health": {
-        target: process.env.VITE_API_URL || "http://127.0.0.1:8080",
+        target: process.env.VITE_API_URL || "http://127.0.0.1:18080",
         changeOrigin: true,
       },
     },

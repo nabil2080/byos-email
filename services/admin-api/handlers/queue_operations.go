@@ -249,14 +249,6 @@ func RegisterQueueRoutes(mux *http.ServeMux, db *pgxpool.Pool, authMiddleware fu
 func checkQueuePermission(r *http.Request, capability string) (AgentIdentity, error) {
 	identity, ok := GetAgentIdentity(r.Context())
 	if !ok || identity.Role == "" {
-		if IsDevModeEnabled() {
-			return AgentIdentity{
-				ActorID:  "mock-support-agent",
-				Email:    "admin@byos.local",
-				Role:     "support_agent",
-				AuthType: "mock",
-			}, nil
-		}
 		return AgentIdentity{}, errors.New("unauthorized")
 	}
 

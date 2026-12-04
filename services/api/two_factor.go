@@ -38,8 +38,10 @@ type TOTPSetupResponse struct {
 }
 
 type TOTPVerifyRequest struct {
-	Secret string `json:"secret"`
-	Code   string `json:"code"`
+	Secret          string `json:"secret"`
+	Code            string `json:"code"`
+	CurrentPassword string `json:"current_password,omitempty"`
+	OldMFACode      string `json:"old_mfa_code,omitempty"`
 }
 
 type RecoveryMethodsRequest struct {
@@ -47,6 +49,8 @@ type RecoveryMethodsRequest struct {
 	RecoveryPhone    string `json:"recovery_phone"`
 	ChallengeToken   string `json:"challenge_token,omitempty"`
 	VerificationCode string `json:"verification_code,omitempty"`
+	CurrentPassword  string `json:"current_password,omitempty"`
+	MFACode          string `json:"mfa_code,omitempty"`
 }
 
 // generateTOTPSecret creates a 20-byte cryptographically secure random base32 string (no padding).
@@ -371,7 +375,65 @@ func totpVerifyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close(ctx)
 
-	consumed, err := verifyAndConsumeTOTP(ctx, conn, userID, req.Secret, req.Code)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		http.Error(w, "failed to start transaction", http.StatusInternalServerError)
+		return
+	}
+	defer tx.Rollback(ctx)
+
+	var pwdHash string
+	var existingSecret *string
+	err = tx.QueryRow(ctx, `
+		SELECT password_hash, totp_secret
+		FROM users
+		WHERE id=$1 AND is_active=true
+		FOR UPDATE
+	`, userID).Scan(&pwdHash, &existingSecret)
+	if err != nil {
+		http.Error(w, "user not found", http.StatusNotFound)
+		return
+	}
+
+	isReplacement := existingSecret != nil && *existingSecret != ""
+	if isReplacement {
+		curPass := strings.TrimSpace(req.CurrentPassword)
+		oldMFA := strings.TrimSpace(req.OldMFACode)
+		if curPass == "" || oldMFA == "" {
+			http.Error(w, "current_password and old_mfa_code are required to replace an active authenticator", http.StatusForbidden)
+			return
+		}
+		if !verifyPassword(pwdHash, curPass) {
+			_ = tx.Rollback(ctx)
+			auditLog(ctx, conn, "", userID, "totp_replace_failed", "user", userID, map[string]interface{}{"reason": "incorrect_password"})
+			http.Error(w, "incorrect password", http.StatusUnauthorized)
+			return
+		}
+		oldValid := false
+		if consumedOld, oerr := verifyAndConsumeTOTP(ctx, tx, userID, *existingSecret, oldMFA); oerr == nil && consumedOld {
+			oldValid = true
+		} else {
+			var chID string
+			expectedDest := "totp_replace:" + stepUpSessionBinding(r)
+			if err := tx.QueryRow(ctx, `
+				DELETE FROM auth_challenges
+				WHERE user_id=$1 AND challenge_type='step_up_mfa'
+				  AND challenge_token=$2 AND expires_at > NOW()
+				  AND (destination IN ('passkey', 'totp') OR destination = $3)
+				RETURNING id::text
+			`, userID, oldMFA, expectedDest).Scan(&chID); err == nil {
+				oldValid = true
+			}
+		}
+		if !oldValid {
+			_ = tx.Rollback(ctx)
+			auditLog(ctx, conn, "", userID, "totp_replace_failed", "user", userID, map[string]interface{}{"reason": "invalid_step_up"})
+			http.Error(w, "invalid or expired current authenticator verification", http.StatusUnauthorized)
+			return
+		}
+	}
+
+	consumed, err := verifyAndConsumeTOTP(ctx, tx, userID, req.Secret, req.Code)
 	if err != nil {
 		http.Error(w, "failed to verify code", http.StatusInternalServerError)
 		return
@@ -386,8 +448,8 @@ func totpVerifyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Persist TOTP secret and activate 2FA
-	_, err = conn.Exec(ctx, `
+	// Persist TOTP secret and activate 2FA atomically
+	_, err = tx.Exec(ctx, `
 		UPDATE users
 		SET totp_secret=$1, two_factor_enabled=true, updated_at=NOW()
 		WHERE id=$2 AND is_active=true
@@ -397,7 +459,16 @@ func totpVerifyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	auditLog(ctx, conn, "", userID, "enable_totp_2fa", "user", userID, nil)
+	auditAction := "enable_totp_2fa"
+	if isReplacement {
+		auditAction = "replace_totp_2fa"
+	}
+	auditLog(ctx, tx, "", userID, auditAction, "user", userID, nil)
+
+	if err := tx.Commit(ctx); err != nil {
+		http.Error(w, "failed to commit 2fa update", http.StatusInternalServerError)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -541,22 +612,128 @@ func recoveryMethodsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// If verification code is provided, verify it before activating
-		if req.VerificationCode != "" && req.ChallengeToken != "" {
-			var challengeID string
-			err = conn.QueryRow(ctx, `
-				SELECT id::text FROM auth_challenges
-				WHERE user_id=$1 AND challenge_token=$2 AND verification_code=$3
-				  AND challenge_type='verify_recovery_contact' AND expires_at > NOW()
-			`, userID, strings.TrimSpace(req.ChallengeToken), strings.TrimSpace(req.VerificationCode)).Scan(&challengeID)
-			if err != nil {
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			http.Error(w, "failed to start transaction", http.StatusInternalServerError)
+			return
+		}
+		defer tx.Rollback(ctx)
+
+		var pwdHash string
+		var totpSecret, curEmailPtr, curPhonePtr *string
+		var passkeyCount int
+		err = tx.QueryRow(ctx, `
+			SELECT password_hash, totp_secret, recovery_email, recovery_phone,
+			       (SELECT COUNT(*) FROM user_passkeys WHERE user_id=$1)
+			FROM users
+			WHERE id=$1 AND is_active=true
+			FOR UPDATE
+		`, userID).Scan(&pwdHash, &totpSecret, &curEmailPtr, &curPhonePtr, &passkeyCount)
+		if err != nil {
+			http.Error(w, "user not found", http.StatusNotFound)
+			return
+		}
+
+		curEmail, curPhone := "", ""
+		if curEmailPtr != nil {
+			curEmail = strings.TrimSpace(*curEmailPtr)
+		}
+		if curPhonePtr != nil {
+			curPhone = strings.TrimSpace(*curPhonePtr)
+		}
+
+		emailChanging := newEmail != curEmail
+		phoneChanging := newPhone != curPhone
+		if emailChanging && newEmail != "" && phoneChanging && newPhone != "" {
+			http.Error(w, "please update recovery email and phone separately so each destination can be independently verified", http.StatusBadRequest)
+			return
+		}
+
+		curPass := strings.TrimSpace(req.CurrentPassword)
+		if curPass == "" {
+			http.Error(w, "current_password is required to update recovery methods", http.StatusForbidden)
+			return
+		}
+		if !verifyPassword(pwdHash, curPass) {
+			_ = tx.Rollback(ctx)
+			auditLog(ctx, conn, "", userID, "update_recovery_methods_failed", "user", userID, map[string]interface{}{"reason": "incorrect_password"})
+			http.Error(w, "incorrect password", http.StatusUnauthorized)
+			return
+		}
+
+		hasActiveTOTP := totpSecret != nil && *totpSecret != ""
+		if hasActiveTOTP || passkeyCount > 0 {
+			mfaCode := strings.TrimSpace(req.MFACode)
+			if mfaCode == "" {
+				http.Error(w, "mfa_code is required to update recovery methods", http.StatusForbidden)
+				return
+			}
+			mfaValid := false
+			if hasActiveTOTP {
+				if consumed, terr := verifyAndConsumeTOTP(ctx, tx, userID, *totpSecret, mfaCode); terr == nil && consumed {
+					mfaValid = true
+				}
+			}
+			if !mfaValid {
+				var chID string
+				expectedDest := "recovery_methods_update:" + stepUpSessionBinding(r)
+				if err := tx.QueryRow(ctx, `
+					DELETE FROM auth_challenges
+					WHERE user_id=$1 AND challenge_type='step_up_mfa'
+					  AND challenge_token=$2 AND expires_at > NOW()
+					  AND (destination IN ('passkey', 'totp') OR destination = $3)
+					RETURNING id::text
+				`, userID, mfaCode, expectedDest).Scan(&chID); err == nil {
+					mfaValid = true
+				}
+			}
+			if !mfaValid {
+				_ = tx.Rollback(ctx)
+				auditLog(ctx, conn, "", userID, "update_recovery_methods_failed", "user", userID, map[string]interface{}{"reason": "invalid_step_up"})
+				http.Error(w, "invalid or expired step-up verification", http.StatusUnauthorized)
+				return
+			}
+		}
+
+		if !emailChanging && !phoneChanging {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"success": true,
+				"message": "No changes to recovery verification options.",
+			})
+			return
+		}
+
+		// Any non-empty new or replaced destination must be verified via OTP
+		targetDest := ""
+		if emailChanging && newEmail != "" {
+			targetDest = newEmail
+		} else if phoneChanging && newPhone != "" {
+			targetDest = newPhone
+		}
+		if targetDest != "" {
+			chTok := strings.TrimSpace(req.ChallengeToken)
+			vCode := strings.TrimSpace(req.VerificationCode)
+			if chTok == "" || vCode == "" {
+				http.Error(w, "challenge_token and verification_code are required to verify the new recovery destination", http.StatusForbidden)
+				return
+			}
+			_, chUserID, verifiedDest, verr := VerifyChallengeOTP(ctx, conn, chTok, vCode, "verify_recovery_contact")
+			if verr != nil {
+				if errors.Is(verr, ErrMaxAttemptsExceeded) {
+					http.Error(w, verr.Error(), http.StatusTooManyRequests)
+					return
+				}
 				http.Error(w, "invalid or expired verification code", http.StatusUnauthorized)
 				return
 			}
-			_, _ = conn.Exec(ctx, `DELETE FROM auth_challenges WHERE id=$1`, challengeID)
+			if chUserID != userID || !strings.EqualFold(strings.TrimSpace(verifiedDest), targetDest) {
+				http.Error(w, "verification challenge does not match user or destination", http.StatusUnauthorized)
+				return
+			}
 		}
 
-		_, err = conn.Exec(ctx, `
+		_, err = tx.Exec(ctx, `
 			UPDATE users
 			SET recovery_email=NULLIF($1, ''), recovery_phone=NULLIF($2, ''), updated_at=NOW()
 			WHERE id=$3 AND is_active=true
@@ -566,10 +743,15 @@ func recoveryMethodsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		auditLog(ctx, conn, "", userID, "update_recovery_methods", "user", userID, map[string]interface{}{
+		auditLog(ctx, tx, "", userID, "update_recovery_methods", "user", userID, map[string]interface{}{
 			"has_email": newEmail != "",
 			"has_phone": newPhone != "",
 		})
+
+		if err := tx.Commit(ctx); err != nil {
+			http.Error(w, "failed to commit recovery methods update", http.StatusInternalServerError)
+			return
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
@@ -626,6 +808,14 @@ func recoveryContactSendCodeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Type != "email" && req.Type != "phone" {
+		http.Error(w, "type must be email or phone", http.StatusBadRequest)
+		return
+	}
+	if !allowPerUser(userID) {
+		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+		return
+	}
 	destination := strings.TrimSpace(req.Destination)
 	if destination == "" {
 		http.Error(w, "destination is required", http.StatusBadRequest)
@@ -693,16 +883,89 @@ func recoveryContactConfirmHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Type           string `json:"type"` // "email" or "phone"
-		ChallengeToken string `json:"challenge_token"`
-		Code           string `json:"code"`
+		Type            string `json:"type"` // "email" or "phone"
+		ChallengeToken  string `json:"challenge_token"`
+		Code            string `json:"code"`
+		CurrentPassword string `json:"current_password,omitempty"`
+		MFACode         string `json:"mfa_code,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
+	if req.Type != "email" && req.Type != "phone" {
+		http.Error(w, "type must be email or phone", http.StatusBadRequest)
+		return
+	}
 
-	_, _, dest, err := VerifyChallengeOTP(ctx, conn, req.ChallengeToken, req.Code, "verify_recovery_contact")
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		http.Error(w, "failed to start transaction", http.StatusInternalServerError)
+		return
+	}
+	defer tx.Rollback(ctx)
+
+	var pwdHash string
+	var totpSecret *string
+	var passkeyCount int
+	err = tx.QueryRow(ctx, `
+		SELECT password_hash, totp_secret, (SELECT COUNT(*) FROM user_passkeys WHERE user_id=$1)
+		FROM users
+		WHERE id=$1 AND is_active=true
+		FOR UPDATE
+	`, userID).Scan(&pwdHash, &totpSecret, &passkeyCount)
+	if err != nil {
+		http.Error(w, "user not found", http.StatusNotFound)
+		return
+	}
+
+	curPass := strings.TrimSpace(req.CurrentPassword)
+	if curPass == "" {
+		http.Error(w, "current_password is required to confirm recovery contact", http.StatusForbidden)
+		return
+	}
+	if !verifyPassword(pwdHash, curPass) {
+		_ = tx.Rollback(ctx)
+		auditLog(ctx, conn, "", userID, "update_recovery_methods_failed", "user", userID, map[string]interface{}{"reason": "incorrect_password"})
+		http.Error(w, "incorrect password", http.StatusUnauthorized)
+		return
+	}
+
+	hasActiveTOTP := totpSecret != nil && *totpSecret != ""
+	if hasActiveTOTP || passkeyCount > 0 {
+		mfaCode := strings.TrimSpace(req.MFACode)
+		if mfaCode == "" {
+			http.Error(w, "mfa_code is required to confirm recovery contact", http.StatusForbidden)
+			return
+		}
+		mfaValid := false
+		if hasActiveTOTP {
+			if consumed, terr := verifyAndConsumeTOTP(ctx, tx, userID, *totpSecret, mfaCode); terr == nil && consumed {
+				mfaValid = true
+			}
+		}
+		if !mfaValid {
+			var chID string
+			expectedDest := "recovery_methods_update:" + stepUpSessionBinding(r)
+			if err := tx.QueryRow(ctx, `
+				DELETE FROM auth_challenges
+				WHERE user_id=$1 AND challenge_type='step_up_mfa'
+				  AND challenge_token=$2 AND expires_at > NOW()
+				  AND (destination IN ('passkey', 'totp') OR destination = $3)
+				RETURNING id::text
+			`, userID, mfaCode, expectedDest).Scan(&chID); err == nil {
+				mfaValid = true
+			}
+		}
+		if !mfaValid {
+			_ = tx.Rollback(ctx)
+			auditLog(ctx, conn, "", userID, "update_recovery_methods_failed", "user", userID, map[string]interface{}{"reason": "invalid_step_up"})
+			http.Error(w, "invalid or expired step-up verification", http.StatusUnauthorized)
+			return
+		}
+	}
+
+	_, chUserID, dest, err := VerifyChallengeOTP(ctx, conn, req.ChallengeToken, req.Code, "verify_recovery_contact")
 	if err != nil {
 		if errors.Is(err, ErrMaxAttemptsExceeded) {
 			w.Header().Set("Content-Type", "application/json")
@@ -715,14 +978,26 @@ func recoveryContactConfirmHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid or expired verification code", http.StatusUnauthorized)
 		return
 	}
+	if chUserID != userID {
+		http.Error(w, "verification challenge does not belong to user", http.StatusUnauthorized)
+		return
+	}
 
 	if req.Type == "phone" {
-		_, err = conn.Exec(ctx, `UPDATE users SET recovery_phone=$1, updated_at=NOW() WHERE id=$2`, dest, userID)
+		_, err = tx.Exec(ctx, `UPDATE users SET recovery_phone=$1, updated_at=NOW() WHERE id=$2`, dest, userID)
 	} else {
-		_, err = conn.Exec(ctx, `UPDATE users SET recovery_email=$1, updated_at=NOW() WHERE id=$2`, dest, userID)
+		_, err = tx.Exec(ctx, `UPDATE users SET recovery_email=$1, updated_at=NOW() WHERE id=$2`, dest, userID)
 	}
 	if err != nil {
 		http.Error(w, "failed to update recovery contact", http.StatusInternalServerError)
+		return
+	}
+
+	auditLog(ctx, tx, "", userID, "update_recovery_methods", "user", userID, map[string]interface{}{
+		"type": req.Type,
+	})
+	if err := tx.Commit(ctx); err != nil {
+		http.Error(w, "failed to commit recovery contact", http.StatusInternalServerError)
 		return
 	}
 

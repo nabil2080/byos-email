@@ -695,7 +695,11 @@ func authenticateCalDav(w http.ResponseWriter, r *http.Request, conn *pgx.Conn, 
 	return nil, false
 }
 
-func authorizeMailboxAccess(w http.ResponseWriter, user *CalDavUser, targetMailboxID string) bool {
+func authorizeMailboxAccess(w http.ResponseWriter, r *http.Request, user *CalDavUser, targetMailboxID string) bool {
+	if activeHeader := strings.TrimSpace(r.Header.Get("X-BYOS-Active-Mailbox")); activeHeader != "" && activeHeader != targetMailboxID {
+		http.Error(w, "Forbidden: X-BYOS-Active-Mailbox mismatch with target mailbox", http.StatusForbidden)
+		return false
+	}
 	if user.MailboxID == targetMailboxID {
 		return true
 	}
@@ -703,7 +707,14 @@ func authorizeMailboxAccess(w http.ResponseWriter, user *CalDavUser, targetMailb
 	return false
 }
 
-func resolveCalendarAccess(ctx context.Context, conn *pgx.Conn, user *CalDavUser, mailboxID, calendarID string, requireWrite bool) (*UserCalendar, string, error) {
+func resolveCalendarAccess(r *http.Request, ctx context.Context, conn *pgx.Conn, user *CalDavUser, mailboxID, calendarID string, requireWrite bool) (*UserCalendar, string, error) {
+	if activeHeader := strings.TrimSpace(r.Header.Get("X-BYOS-Active-Mailbox")); activeHeader != "" && activeHeader != mailboxID {
+		return nil, "", errors.New("forbidden: X-BYOS-Active-Mailbox mismatch with target mailbox")
+	}
+	if mailboxID != user.MailboxID {
+		return nil, "", errors.New("forbidden: not authorized for this mailbox")
+	}
+
 	calUUID, err := uuid.Parse(calendarID)
 	if err != nil {
 		calUUID = uuid.NewSHA1(uuid.NameSpaceOID, []byte(mailboxID+":"+calendarID))
@@ -750,6 +761,9 @@ func resolveCalendarAccess(ctx context.Context, conn *pgx.Conn, user *CalDavUser
 		return &c, sharePermission, nil
 	}
 
+	if mailboxID != user.MailboxID {
+		return nil, "", errors.New("forbidden: not authorized for this mailbox")
+	}
 	return nil, "", errors.New("calendar not found or access denied")
 }
 
@@ -838,7 +852,7 @@ func calDavHomeHandler(w http.ResponseWriter, r *http.Request) {
 	if mailboxID == "" {
 		mailboxID = user.MailboxID
 	}
-	if !authorizeMailboxAccess(w, user, mailboxID) {
+	if !authorizeMailboxAccess(w, r, user, mailboxID) {
 		return
 	}
 
@@ -1008,7 +1022,7 @@ func calDavCollectionHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == "MKCALENDAR" {
-		if !authorizeMailboxAccess(w, user, mailboxID) {
+		if !authorizeMailboxAccess(w, r, user, mailboxID) {
 			return
 		}
 		calUUID, err := uuid.Parse(calendarID)
@@ -1022,13 +1036,18 @@ func calDavCollectionHandler(w http.ResponseWriter, r *http.Request) {
 			displayName = strings.TrimSpace(string(m[1]))
 		}
 
-		_, err = conn.Exec(ctx, `
+		tag, err := conn.Exec(ctx, `
 			INSERT INTO user_calendars (id, mailbox_id, name, color, is_default)
 			VALUES ($1, $2, $3, '#9E725F', false)
 			ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name
+			WHERE user_calendars.mailbox_id = EXCLUDED.mailbox_id
 		`, calUUID.String(), mailboxID, displayName)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("Failed to create calendar: %v", err), http.StatusInternalServerError)
+			return
+		}
+		if tag.RowsAffected() == 0 {
+			http.Error(w, "Forbidden: calendar ID belongs to another mailbox", http.StatusConflict)
 			return
 		}
 
@@ -1037,7 +1056,7 @@ func calDavCollectionHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cal, perm, err := resolveCalendarAccess(ctx, conn, user, mailboxID, calendarID, r.Method == "DELETE" || r.Method == "PROPPATCH")
+	cal, perm, err := resolveCalendarAccess(r, ctx, conn, user, mailboxID, calendarID, r.Method == "DELETE" || r.Method == "PROPPATCH")
 	if err != nil {
 		if strings.Contains(err.Error(), "forbidden") {
 			http.Error(w, err.Error(), http.StatusForbidden)
@@ -1085,7 +1104,7 @@ func calDavCollectionHandler(w http.ResponseWriter, r *http.Request) {
 				FROM calendar_events
 				WHERE calendar_id = $1
 				ORDER BY start_time ASC
-			`, calendarID)
+			`, cal.ID)
 			if err == nil {
 				defer rows.Close()
 				for rows.Next() {
@@ -1138,7 +1157,7 @@ func calDavCollectionHandler(w http.ResponseWriter, r *http.Request) {
 				FROM calendar_events
 				WHERE calendar_id = $1
 			`
-			args := []interface{}{calendarID}
+			args := []interface{}{cal.ID}
 			if !filterStart.IsZero() && !filterEnd.IsZero() {
 				query += ` AND start_time <= $3 AND end_time >= $2`
 				args = append(args, filterStart, filterEnd)
@@ -1265,7 +1284,7 @@ func calDavCollectionHandler(w http.ResponseWriter, r *http.Request) {
 					SELECT id::text, mailbox_id::text, calendar_id::text, start_time, end_time, is_all_day, rrule, status, encrypted_payload, updated_at
 					FROM calendar_events
 					WHERE id = $1 AND calendar_id = $2
-				`, eventUUID.String(), calendarID).Scan(&id, &mID, &cID, &startTime, &endTime, &isAllDay, &rrule, &status, &payload, &updatedAt)
+				`, eventUUID.String(), cal.ID).Scan(&id, &mID, &cID, &startTime, &endTime, &isAllDay, &rrule, &status, &payload, &updatedAt)
 
 				if err == pgx.ErrNoRows {
 					responses = append(responses, DavResponse{
@@ -1338,7 +1357,7 @@ func calDavCollectionHandler(w http.ResponseWriter, r *http.Request) {
 				FROM calendar_events
 				WHERE calendar_id = $1
 			`
-			args := []interface{}{calendarID}
+			args := []interface{}{cal.ID}
 			if syncSinceNano > 0 {
 				query += ` AND updated_at > to_timestamp($2 / 1000000000.0)`
 				args = append(args, syncSinceNano)
@@ -1426,11 +1445,15 @@ func calDavCollectionHandler(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case "PROPPATCH":
+		if perm != "owner" {
+			http.Error(w, "Forbidden: only calendar owner can modify collection properties", http.StatusForbidden)
+			return
+		}
 		bodyBytes, _ := io.ReadAll(io.LimitReader(r.Body, 64*1024))
 		reName := regexp.MustCompile(`(?i)<(?:D:)?displayname>([^<]+)</(?:D:)?displayname>`)
 		if m := reName.FindSubmatch(bodyBytes); len(m) > 1 {
 			newName := strings.TrimSpace(string(m[1]))
-			_, _ = conn.Exec(ctx, `UPDATE user_calendars SET name = $1, updated_at = now() WHERE id = $2`, newName, calendarID)
+			_, _ = conn.Exec(ctx, `UPDATE user_calendars SET name = $1, updated_at = now() WHERE id = $2 AND mailbox_id = $3`, newName, cal.ID, cal.MailboxID)
 		}
 		writeMultiStatus(w, []DavResponse{
 			{
@@ -1497,7 +1520,7 @@ func calDavResourceHandler(w http.ResponseWriter, r *http.Request) {
 		mailboxID = user.MailboxID
 	}
 
-	cal, perm, err := resolveCalendarAccess(ctx, conn, user, mailboxID, calendarID, r.Method == "PUT" || r.Method == "DELETE")
+	cal, perm, err := resolveCalendarAccess(r, ctx, conn, user, mailboxID, calendarID, r.Method == "PUT" || r.Method == "DELETE")
 	if err != nil {
 		if strings.Contains(err.Error(), "forbidden") {
 			http.Error(w, err.Error(), http.StatusForbidden)
@@ -1705,14 +1728,13 @@ func calDavResourceHandler(w http.ResponseWriter, r *http.Request) {
 			rrulePtr = &master.RRule
 		}
 
-		_, err = tx.Exec(ctx, `
+		putTag, err := tx.Exec(ctx, `
 			INSERT INTO calendar_events (
 				id, mailbox_id, calendar_id, start_time, end_time, is_all_day, rrule, status, encrypted_payload
 			) VALUES (
 				$1, $2, $3, $4, $5, $6, $7, $8, $9
 			)
 			ON CONFLICT (id) DO UPDATE SET
-				calendar_id = EXCLUDED.calendar_id,
 				start_time = EXCLUDED.start_time,
 				end_time = EXCLUDED.end_time,
 				is_all_day = EXCLUDED.is_all_day,
@@ -1720,10 +1742,16 @@ func calDavResourceHandler(w http.ResponseWriter, r *http.Request) {
 				status = EXCLUDED.status,
 				encrypted_payload = EXCLUDED.encrypted_payload,
 				updated_at = now()
+			WHERE calendar_events.mailbox_id = EXCLUDED.mailbox_id
+			  AND calendar_events.calendar_id = EXCLUDED.calendar_id
 		`, eventUUID.String(), cal.MailboxID, cal.ID, master.StartTime, master.EndTime, master.IsAllDay, rrulePtr, master.Status, encPayload)
 
 		if err != nil {
 			http.Error(w, fmt.Sprintf("Failed to persist event: %v", err), http.StatusInternalServerError)
+			return
+		}
+		if putTag.RowsAffected() == 0 {
+			http.Error(w, "Conflict: event ID belongs to another calendar or mailbox", http.StatusConflict)
 			return
 		}
 

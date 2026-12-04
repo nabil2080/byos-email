@@ -75,8 +75,8 @@ func googleDriveAuthorizeHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close(ctx)
 	var memberID string
-	if err := conn.QueryRow(ctx, `SELECT id::text FROM users WHERE id=$1 AND org_id=$2 AND is_active=true`, userID, orgID).Scan(&memberID); err != nil {
-		http.Error(w, "not authorized for this organization", http.StatusForbidden)
+	if err := conn.QueryRow(ctx, `SELECT id::text FROM users WHERE id=$1 AND org_id=$2 AND is_active=true AND role IN ('admin','owner')`, userID, orgID).Scan(&memberID); err != nil {
+		http.Error(w, "admin or owner role required for storage authorization", http.StatusForbidden)
 		return
 	}
 	if _, err := conn.Exec(ctx, `INSERT INTO google_drive_oauth_states (state, org_id, user_id, redirect_uri, expires_at) VALUES ($1,$2,$3,$4,now()+interval '10 minutes')`, state, orgID, userID, redirectURI); err != nil {
@@ -245,6 +245,12 @@ func storageMigrationCopyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close(ctx)
+	var memberRole string
+	if err := conn.QueryRow(ctx, `SELECT role FROM users WHERE id=$1 AND org_id=$2 AND is_active=true`, userID, orgID).Scan(&memberRole); err != nil || (memberRole != "admin" && memberRole != "owner") {
+		http.Error(w, "admin or owner role required for storage migration", http.StatusForbidden)
+		return
+	}
+
 	var sourceProvider, sourceCiphertext string
 	var sourceConnectionID string
 	bucket, _, _, err := validateStorageConfig(request.Provider, request.Config)
@@ -255,7 +261,7 @@ func storageMigrationCopyHandler(w http.ResponseWriter, r *http.Request) {
 	if err := conn.QueryRow(ctx, `
 		SELECT sc.id::text, sc.provider, sc.config->>'ciphertext'
 		FROM users u JOIN storage_connections sc ON sc.org_id=u.org_id
-		WHERE u.id=$1 AND u.org_id=$2 AND u.is_active=true
+		WHERE u.id=$1 AND u.org_id=$2 AND u.is_active=true AND u.role IN ('admin','owner')
 		  AND sc.status IN ('active','error')
 		ORDER BY sc.updated_at DESC LIMIT 1`,
 		userID, orgID).Scan(&sourceConnectionID, &sourceProvider, &sourceCiphertext); err != nil {
@@ -289,6 +295,7 @@ func storageMigrationCopyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	setStorageInternalAuth(req)
+	setStorageCapabilityAuth(req, "system:migrate", userID, "", request.Prefix)
 	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Do(req)
 	if err != nil {
 		_, _ = conn.Exec(ctx, `UPDATE storage_migrations SET status='failed', error_code='worker_unavailable', updated_at=now() WHERE id=$1`, migrationID)
@@ -356,7 +363,7 @@ func storageMigrationRetryHandler(w http.ResponseWriter, r *http.Request) {
 			FROM storage_migrations sm
 			JOIN users u ON u.org_id=sm.org_id
 			JOIN storage_connections source ON source.id=sm.source_connection_id
-			WHERE sm.id=$1 AND sm.org_id=$2 AND u.id=$3 AND u.is_active=true
+			WHERE sm.id=$1 AND sm.org_id=$2 AND u.id=$3 AND u.is_active=true AND u.role IN ('admin','owner')
 			FOR UPDATE`, migrationID, orgID, userID).
 		Scan(&sourceProvider, &sourceCiphertext, &targetProvider, &targetCiphertext, &prefix, &status, &retryCount)
 	if err != nil {
@@ -405,6 +412,7 @@ func storageMigrationRetryHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	setStorageInternalAuth(req)
+	setStorageCapabilityAuth(req, "system:migrate", userID, "", prefix)
 	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Do(req)
 	if err != nil {
 		_, _ = conn.Exec(ctx, `UPDATE storage_migrations SET status='failed', error_code='worker_unavailable', updated_at=now() WHERE id=$1`, migrationID)
@@ -465,7 +473,7 @@ func storageMigrationStatusHandler(w http.ResponseWriter, r *http.Request) {
 	if err := conn.QueryRow(ctx, `
 		SELECT sm.status, COALESCE(sm.error_code,''), sm.objects_copied, sm.retry_count
 		FROM storage_migrations sm JOIN users u ON u.org_id=sm.org_id
-		WHERE sm.id=$1 AND sm.org_id=$2 AND u.id=$3 AND u.is_active=true`,
+		WHERE sm.id=$1 AND sm.org_id=$2 AND u.id=$3 AND u.is_active=true AND u.role IN ('admin','owner')`,
 		migrationID, orgID, userID).Scan(&status, &errorCode, &copied, &retryCount); err != nil {
 		http.Error(w, "migration not found", http.StatusNotFound)
 		return
@@ -656,6 +664,33 @@ func setStorageInternalAuth(req *http.Request) {
 	}
 }
 
+// cryptoWorkerInternalKey loads the shared secret the API presents to
+// crypto-worker as X-Internal-Key (C693-HIGH-01). Provisioned via
+// CRYPTO_WORKER_INTERNAL_KEY or CRYPTO_WORKER_INTERNAL_KEY_FILE
+// (default /run/secrets/crypto_worker_internal_key).
+func cryptoWorkerInternalKey() string {
+	if v := strings.TrimSpace(os.Getenv("CRYPTO_WORKER_INTERNAL_KEY")); v != "" {
+		return v
+	}
+	path := strings.TrimSpace(os.Getenv("CRYPTO_WORKER_INTERNAL_KEY_FILE"))
+	if path == "" {
+		path = "/run/secrets/crypto_worker_internal_key"
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// setCryptoInternalAuth attaches the internal caller credential for
+// crypto-worker requests when configured.
+func setCryptoInternalAuth(req *http.Request) {
+	if k := cryptoWorkerInternalKey(); k != "" {
+		req.Header.Set("X-Internal-Key", k)
+	}
+}
+
 // encryptStorageConfig sends plaintext config JSON to storage-worker for
 // DEK encryption. The API never sees the DEK.
 func encryptStorageConfig(ctx context.Context, configJSON string) (string, error) {
@@ -738,9 +773,9 @@ func storageConnectionHandler(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close(ctx)
 
 	var memberID string
-	err = conn.QueryRow(ctx, `SELECT id::text FROM users WHERE id=$1 AND org_id=$2 AND is_active=true`, userID, orgID).Scan(&memberID)
+	err = conn.QueryRow(ctx, `SELECT id::text FROM users WHERE id=$1 AND org_id=$2 AND is_active=true AND role IN ('admin','owner')`, userID, orgID).Scan(&memberID)
 	if err != nil {
-		http.Error(w, "not authorized for this organization", http.StatusForbidden)
+		http.Error(w, "admin or owner role required for storage connection", http.StatusForbidden)
 		return
 	}
 
@@ -797,12 +832,18 @@ func storageMigrationPreflightHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close(ctx)
 
+	var memberRole string
+	if err := conn.QueryRow(ctx, `SELECT role FROM users WHERE id=$1 AND org_id=$2 AND is_active=true`, userID, orgID).Scan(&memberRole); err != nil || (memberRole != "admin" && memberRole != "owner") {
+		http.Error(w, "admin or owner role required for storage migration", http.StatusForbidden)
+		return
+	}
+
 	var memberID, sourceProvider, sourceCiphertext string
 	err = conn.QueryRow(ctx, `
 		SELECT u.id::text, sc.provider, sc.config->>'ciphertext'
 		FROM users u
 		JOIN storage_connections sc ON sc.org_id=u.org_id
-		WHERE u.id=$1 AND u.org_id=$2 AND u.is_active=true
+		WHERE u.id=$1 AND u.org_id=$2 AND u.is_active=true AND u.role IN ('admin','owner')
 		  AND sc.status IN ('active','error')
 		ORDER BY sc.updated_at DESC
 		LIMIT 1`, userID, orgID).Scan(&memberID, &sourceProvider, &sourceCiphertext)
@@ -868,8 +909,8 @@ func storageMigrationCutoverHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 	var memberID string
-	if err := tx.QueryRow(ctx, `SELECT id::text FROM users WHERE id=$1 AND org_id=$2 AND is_active=true`, userID, orgID).Scan(&memberID); err != nil {
-		http.Error(w, "not authorized for this organization", http.StatusForbidden)
+	if err := tx.QueryRow(ctx, `SELECT id::text FROM users WHERE id=$1 AND org_id=$2 AND is_active=true AND role IN ('admin','owner')`, userID, orgID).Scan(&memberID); err != nil {
+		http.Error(w, "admin or owner role required for storage cutover", http.StatusForbidden)
 		return
 	}
 	var lockedOrgID string
@@ -1147,9 +1188,9 @@ func storageConnectionTestHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close(ctx)
 	var memberID string
-	err = conn.QueryRow(ctx, `SELECT id::text FROM users WHERE id=$1 AND org_id=$2 AND is_active=true`, userID, orgID).Scan(&memberID)
+	err = conn.QueryRow(ctx, `SELECT id::text FROM users WHERE id=$1 AND org_id=$2 AND is_active=true AND role IN ('admin','owner')`, userID, orgID).Scan(&memberID)
 	if err != nil {
-		http.Error(w, "not authorized for this organization", http.StatusForbidden)
+		http.Error(w, "admin or owner role required for storage connection", http.StatusForbidden)
 		return
 	}
 	var connID, provider, ciphertext string

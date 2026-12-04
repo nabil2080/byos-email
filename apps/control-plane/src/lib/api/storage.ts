@@ -54,7 +54,7 @@ function getAuthHeader(): Record<string, string> {
 }
 
 function apiBase(): string {
-  return (import.meta as unknown as { env: Record<string, string> }).env?.VITE_API_BASE || "http://127.0.0.1:8080";
+  return (import.meta as unknown as { env: Record<string, string> }).env?.VITE_API_BASE || "http://127.0.0.1:18080";
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

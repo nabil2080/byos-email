@@ -146,7 +146,7 @@ services:
       dockerfile: services/api/Dockerfile
     container_name: byos-api
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:18080:8080"
     user: "65534:65534"
     read_only: true
     tmpfs:
@@ -154,7 +154,7 @@ services:
     cap_drop:
       - ALL
     environment:
-      DATABASE_URL: "postgres://byos:byos_dev_password@postgres:5432/byos"
+      DATABASE_URL_FILE: /run/secrets/api_database_url
       REDIS_ADDR: "redis:6379"
       MINIO_ADDR: "minio:9000"
       POSTFIX_ADDR: "postfix:25"
@@ -167,6 +167,7 @@ services:
       BYOS_ALLOWED_ORIGINS: "${BYOS_ALLOWED_ORIGINS:-http://127.0.0.1:3000,http://localhost:3000,http://127.0.0.1:3001,http://localhost:3001,http://127.0.0.1:3002,http://localhost:3002,http://127.0.0.1:3003,http://localhost:3003,http://127.0.0.1:4173,http://localhost:4173,http://127.0.0.1:4321,http://localhost:4321,http://127.0.0.1:5173,http://localhost:5173,http://192.168.0.101:3000,http://192.168.0.101:3001,http://192.168.0.101:3002,http://192.168.0.101:3003}"
       STORAGE_HEALTH_INTERVAL: "${STORAGE_HEALTH_INTERVAL:-300}"
       STORAGE_WORKER_INTERNAL_KEY_FILE: /run/secrets/storage_worker_internal_key
+      CRYPTO_WORKER_INTERNAL_KEY_FILE: /run/secrets/crypto_worker_internal_key
       INTERNAL_API_KEY_FILE: /run/secrets/internal_api_key
       OTP_DELIVERY_MODE: "${OTP_DELIVERY_MODE:-mock}"
       OTP_DEV_ALLOWED_EMAILS: "${OTP_DEV_ALLOWED_EMAILS:-abdullahrawha30@gmail.com}"
@@ -190,7 +191,9 @@ services:
     secrets:
       - outbound_delivery_pk
       - storage_worker_internal_key
+      - crypto_worker_internal_key
       - internal_api_key
+      - api_database_url
     depends_on:
       postgres:
         condition: service_healthy
@@ -220,10 +223,12 @@ services:
       CRYPTO_WORKER_URL: "http://crypto-worker:8084"
       STORAGE_WORKER_URL: "http://storage-worker:8083"
       STORAGE_WORKER_INTERNAL_KEY_FILE: /run/secrets/storage_worker_internal_key
+      CRYPTO_WORKER_INTERNAL_KEY_FILE: /run/secrets/crypto_worker_internal_key
       MAIL_ROUTER_INTERNAL_KEY_FILE: /run/secrets/mail_router_internal_key
       REDIS_ADDR: "redis:6379"
     secrets:
       - storage_worker_internal_key
+      - crypto_worker_internal_key
       - mail_router_internal_key
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8082/health | grep -q healthy"]
@@ -260,6 +265,7 @@ services:
       MINIO_ACCESS_KEY: "byosminio"
       MINIO_SECRET_KEY: "byosminio_dev_password"
       MINIO_BUCKET: "byos-mailbox"
+      BYOS_ENV: "development"
       STORAGE_WORKER_PORT: "8083"
       STORAGE_DEK_FILE: /run/secrets/storage_dek
       STORAGE_WORKER_INTERNAL_KEY_FILE: /run/secrets/storage_worker_internal_key
@@ -465,7 +471,7 @@ services:
       ASTRO_DEV_BACKGROUND: "false"
       ASTRO_HOST: "0.0.0.0"
       PUBLIC_CP_URL: "http://localhost:3000"
-      PUBLIC_API_URL: "http://localhost:8080"
+      PUBLIC_API_URL: "http://localhost:18080"
     depends_on:
       control-plane:
         condition: service_started
@@ -505,6 +511,8 @@ secrets:
     file: ./secrets/internal_api_key.txt
   ses_smtp_credentials:
     file: ./secrets/ses_smtp_credentials.txt
+  api_database_url:
+    file: ./secrets/api_database_url.txt
 
 volumes:
   postgres-data:

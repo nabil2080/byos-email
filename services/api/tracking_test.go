@@ -124,6 +124,7 @@ func TestMailboxTrackingHandler(t *testing.T) {
 
 	orgID, ownerID, _, _ := createTestOrgAndUsers(t, db)
 	_, mailboxID := createTestDomainAndMailbox(t, db, orgID)
+	_, _ = db.Exec(`UPDATE mailboxes SET user_id=$1 WHERE id=$2`, ownerID, mailboxID)
 	sessionToken := createTestSession(t, db, ownerID)
 
 	otherOrgID, otherOwnerID, _, _ := createTestOrgAndUsers(t, db)
@@ -197,6 +198,7 @@ func TestMailboxTrackingItemHandler(t *testing.T) {
 
 	orgID, ownerID, _, _ := createTestOrgAndUsers(t, db)
 	_, mailboxID := createTestDomainAndMailbox(t, db, orgID)
+	_, _ = db.Exec(`UPDATE mailboxes SET user_id=$1 WHERE id=$2`, ownerID, mailboxID)
 	sessionToken := createTestSession(t, db, ownerID)
 
 	token := uuid.NewString()

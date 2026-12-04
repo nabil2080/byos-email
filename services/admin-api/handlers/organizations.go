@@ -48,6 +48,9 @@ type AuditLogEntry struct {
 func RegisterOrganizationRoutes(mux *http.ServeMux, db *pgxpool.Pool, authMiddleware func(http.HandlerFunc) http.HandlerFunc) {
 	mux.HandleFunc("/admin/v1/organizations", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
+			if _, ok := RequireAdminCapability(w, r, "read"); !ok {
+				return
+			}
 			handleGetOrganizations(w, r, db)
 		} else {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -74,6 +77,9 @@ func RegisterOrganizationRoutes(mux *http.ServeMux, db *pgxpool.Pool, authMiddle
 
 		if len(parts) == 1 {
 			if r.Method == http.MethodGet {
+				if _, ok := RequireAdminCapability(w, r, "read"); !ok {
+					return
+				}
 				handleGetSingleOrganization(w, r, db, orgUUID)
 			} else {
 				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -88,19 +94,34 @@ func RegisterOrganizationRoutes(mux *http.ServeMux, db *pgxpool.Pool, authMiddle
 				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 				return
 			}
+			if _, ok := RequireAdminCapability(w, r, "platform_admin_write"); !ok {
+				return
+			}
 			handleSuspendOrganization(w, r, db, orgUUID)
 		case "seats":
+			if _, ok := RequireAdminCapability(w, r, "platform_admin_write"); !ok {
+				return
+			}
 			HandleUpdateSeatCount(w, r, db, orgUUID)
 		case "plan":
 			if r.Method != http.MethodPost {
 				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 				return
 			}
+			if _, ok := RequireAdminCapability(w, r, "platform_admin_write"); !ok {
+				return
+			}
 			handleUpdatePlan(w, r, db, orgUUID)
 		case "capacity":
 			if r.Method == http.MethodGet {
+				if _, ok := RequireAdminCapability(w, r, "read"); !ok {
+					return
+				}
 				HandleGetCapacity(w, r, db, orgUUID)
 			} else if r.Method == http.MethodPost {
+				if _, ok := RequireAdminCapability(w, r, "platform_admin_write"); !ok {
+					return
+				}
 				handleAdjustCapacity(w, r, db, orgUUID)
 			} else {
 				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -108,6 +129,9 @@ func RegisterOrganizationRoutes(mux *http.ServeMux, db *pgxpool.Pool, authMiddle
 		case "state-reset", "recovery":
 			if r.Method != http.MethodPost {
 				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			if _, ok := RequireAdminCapability(w, r, "platform_admin_write"); !ok {
 				return
 			}
 			handleStateReset(w, r, db, orgUUID)
@@ -118,6 +142,9 @@ func RegisterOrganizationRoutes(mux *http.ServeMux, db *pgxpool.Pool, authMiddle
 
 	mux.HandleFunc("/admin/v1/domains", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
+			if _, ok := RequireAdminCapability(w, r, "platform_admin_write"); !ok {
+				return
+			}
 			handleAdminCreateDomain(w, r, db)
 		} else {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -126,6 +153,9 @@ func RegisterOrganizationRoutes(mux *http.ServeMux, db *pgxpool.Pool, authMiddle
 
 	mux.HandleFunc("/admin/v1/audit-logs", authMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
+			if _, ok := RequireAdminCapability(w, r, "read"); !ok {
+				return
+			}
 			handleGetAuditLogs(w, r, db)
 		} else {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -288,16 +318,16 @@ func handleSuspendOrganization(w http.ResponseWriter, r *http.Request, db *pgxpo
 	_ = tx.QueryRow(ctx, "SELECT name FROM organizations WHERE id = $1", orgUUID).Scan(&orgName)
 
 	// 5. Write Immutable Audit Log
-	adminActorUUID := uuid.MustParse("11111111-2222-3333-4444-555555555501") // Sarah Chen (Tier 2 Lead Agent)
+	identity, _ := GetAgentIdentity(ctx)
+	adminActorUUID := ResolveActorUUID(identity)
 	auditID := "aud_" + strings.ReplaceAll(uuid.New().String(), "-", "")[:12]
-	metaJSON, _ := json.Marshal(map[string]any{
+	metaJSON := EnrichAuditMetadata(identity, map[string]any{
 		"reason":    req.Reason,
 		"audit_id":  auditID,
 		"status":    targetStatus,
 		"org_name":  orgName,
 		"operation": "organization_status_change",
 		"client":    "byos-support-crm",
-		"actor":     "Sarah Chen (Tier 2)",
 	})
 
 	actionType := "org_suspend"
@@ -370,9 +400,10 @@ func handleUpdatePlan(w http.ResponseWriter, r *http.Request, db *pgxpool.Pool, 
 	}
 
 	// 2. Write Immutable Audit Log
-	adminActorUUID := uuid.New()
+	identity, _ := GetAgentIdentity(ctx)
+	adminActorUUID := ResolveActorUUID(identity)
 	auditID := "aud_" + strings.ReplaceAll(uuid.New().String(), "-", "")[:12]
-	metaJSON, _ := json.Marshal(map[string]string{
+	metaJSON := EnrichAuditMetadata(identity, map[string]any{
 		"new_plan":  req.Plan,
 		"reason":    req.Reason,
 		"audit_id":  auditID,
@@ -440,9 +471,10 @@ func handleAdjustCapacity(w http.ResponseWriter, r *http.Request, db *pgxpool.Po
 	}
 
 	// 2. Write Immutable Audit Log
-	adminActorUUID := uuid.New()
+	identity, _ := GetAgentIdentity(ctx)
+	adminActorUUID := ResolveActorUUID(identity)
 	auditID := "aud_" + strings.ReplaceAll(uuid.New().String(), "-", "")[:12]
-	metaJSON, _ := json.Marshal(map[string]interface{}{
+	metaJSON := EnrichAuditMetadata(identity, map[string]any{
 		"seat_count":  req.SeatCount,
 		"max_domains": maxDomains,
 		"max_aliases": maxAliases,
@@ -501,9 +533,10 @@ func handleStateReset(w http.ResponseWriter, r *http.Request, db *pgxpool.Pool, 
 	}
 	defer tx.Rollback(ctx)
 
-	adminActorUUID := uuid.New()
+	identity, _ := GetAgentIdentity(ctx)
+	adminActorUUID := ResolveActorUUID(identity)
 	auditID := "aud_" + strings.ReplaceAll(uuid.New().String(), "-", "")[:12]
-	metaJSON, _ := json.Marshal(map[string]string{
+	metaJSON := EnrichAuditMetadata(identity, map[string]any{
 		"protocol":  "verifier_offline_recovery_s3_3",
 		"reason":    req.Reason,
 		"audit_id":  auditID,
@@ -547,7 +580,7 @@ func handleGetAuditLogs(w http.ResponseWriter, r *http.Request, db *pgxpool.Pool
 		SELECT l.id, l.actor_uuid, l.action_type,
 		       COALESCE(l.target_org_uuid::text, COALESCE(l.target_mailbox_uuid::text, COALESCE(l.metadata->>'ticket_id', ''))) AS target_uuid,
 		       COALESCE(o.name, COALESCE(u.email, COALESCE(t.ticket_number, ''))) AS target_name,
-		       COALESCE(sa.display_name, COALESCE(sa.email, 'Sarah Chen (Tier 2)')) AS actor_name,
+		       COALESCE(sa.display_name, COALESCE(sa.email, COALESCE(l.metadata->>'actor', l.actor_uuid::text))) AS actor_name,
 		       CASE 
 		           WHEN l.target_org_uuid IS NOT NULL THEN 'organization'
 		           WHEN l.target_mailbox_uuid IS NOT NULL THEN 'customer'
@@ -686,9 +719,10 @@ func handleAdminCreateDomain(w http.ResponseWriter, r *http.Request, db *pgxpool
 	}
 
 	// Write Immutable Audit Log
-	adminActorUUID := uuid.New()
+	identity, _ := GetAgentIdentity(ctx)
+	adminActorUUID := ResolveActorUUID(identity)
 	auditID := "aud_" + strings.ReplaceAll(uuid.New().String(), "-", "")[:12]
-	metaJSON, _ := json.Marshal(map[string]interface{}{
+	metaJSON := EnrichAuditMetadata(identity, map[string]any{
 		"org_uuid":    orgUUID.String(),
 		"domain_id":   domainID.String(),
 		"domain_name": domainName,
@@ -834,6 +868,9 @@ func RegisterCustomerRoutes(mux *http.ServeMux, db *pgxpool.Pool, authMiddleware
 				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 				return
 			}
+			if _, ok := RequireAdminCapability(w, r, "platform_admin_write"); !ok {
+				return
+			}
 			handleSuspendCustomer(w, r, db, userUUID)
 		default:
 			http.Error(w, "Unknown customer action", http.StatusNotFound)
@@ -892,9 +929,10 @@ func handleSuspendCustomer(w http.ResponseWriter, r *http.Request, db *pgxpool.P
 		_, _ = tx.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1", userUUID)
 	}
 
-	adminActorUUID := uuid.MustParse("11111111-2222-3333-4444-555555555501") // Sarah Chen (Tier 2 Lead Agent)
+	identity, _ := GetAgentIdentity(ctx)
+	adminActorUUID := ResolveActorUUID(identity)
 	auditID := "aud_" + strings.ReplaceAll(uuid.New().String(), "-", "")[:12]
-	metaJSON, _ := json.Marshal(map[string]any{
+	metaJSON := EnrichAuditMetadata(identity, map[string]any{
 		"reason":    req.Reason,
 		"audit_id":  auditID,
 		"status":    targetStatus,
@@ -902,7 +940,6 @@ func handleSuspendCustomer(w http.ResponseWriter, r *http.Request, db *pgxpool.P
 		"user_id":   userUUID.String(),
 		"operation": "customer_account_status_change",
 		"client":    "byos-support-crm",
-		"actor":     "Sarah Chen (Tier 2)",
 	})
 
 	actionType := "customer_suspend"

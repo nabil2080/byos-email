@@ -14,8 +14,8 @@ export default defineConfig({
     host: process.env.VITE_HOST || "0.0.0.0",
     allowedHosts: true,
     proxy: {
-      "/v1": process.env.VITE_API_URL || "http://127.0.0.1:8080",
-      "/api/v1": process.env.VITE_API_URL || "http://127.0.0.1:8080",
+      "/v1": process.env.VITE_API_URL || "http://127.0.0.1:18080",
+      "/api/v1": process.env.VITE_API_URL || "http://127.0.0.1:18080",
     },
   },
   build: {

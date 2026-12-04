@@ -167,6 +167,7 @@ func attachmentsHandler(w http.ResponseWriter, r *http.Request) {
 				}
 				retReq.Header.Set("Content-Type", "application/json")
 				setStorageInternalAuth(retReq)
+				setStorageCapabilityAuth(retReq, "retrieve", userID, mailboxID, "mailboxes/"+mailboxID+"/")
 				client := &http.Client{Timeout: 30 * time.Second}
 				retResp, err := client.Do(retReq)
 				if err != nil {
@@ -508,6 +509,7 @@ func attachmentsHandler(w http.ResponseWriter, r *http.Request) {
 				storeReq.Header.Set("X-Object-Key", storageKey)
 				storeReq.Header.Set("X-Mailbox-ID", mailboxID)
 				setStorageInternalAuth(storeReq)
+				setStorageCapabilityAuth(storeReq, "store", userID, mailboxID, "mailboxes/"+mailboxID+"/")
 				storeReq.ContentLength = header.Size
 
 				storeResp, err := (&http.Client{Timeout: 180 * time.Second}).Do(storeReq)
@@ -605,6 +607,7 @@ func attachmentsHandler(w http.ResponseWriter, r *http.Request) {
 			storeReq.Header.Set("X-Object-Key", storageKey)
 			storeReq.Header.Set("X-Mailbox-ID", mailboxID)
 			setStorageInternalAuth(storeReq)
+			setStorageCapabilityAuth(storeReq, "store", userID, mailboxID, "mailboxes/"+mailboxID+"/")
 			storeReq.ContentLength = header.Size
 
 			client := &http.Client{Timeout: 30 * time.Second}
@@ -712,6 +715,7 @@ func attachmentsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		delReq.Header.Set("Content-Type", "application/json")
 		setStorageInternalAuth(delReq)
+		setStorageCapabilityAuth(delReq, "delete", userID, mailboxID, "mailboxes/"+mailboxID+"/")
 		delResp, err := (&http.Client{Timeout: 30 * time.Second}).Do(delReq)
 		if err != nil {
 			http.Error(w, "storage-worker unavailable", http.StatusBadGateway)
@@ -806,6 +810,7 @@ func bestEffortDeleteStorageObject(ctx context.Context, mailboxID, storageKey st
 	}
 	delReq.Header.Set("Content-Type", "application/json")
 	setStorageInternalAuth(delReq)
+	setStorageCapabilityAuth(delReq, "delete", "internal-cleanup", mailboxID, "mailboxes/"+mailboxID+"/")
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(delReq)
 	if err == nil {
 		resp.Body.Close()

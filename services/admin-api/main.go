@@ -371,6 +371,9 @@ func ticketsHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {
+	if _, ok := handlers.RequireAdminCapability(w, r, "read"); !ok {
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	// Route: /admin/v1/mailboxes/{uuid}/health
 	path := strings.Trim(r.URL.Path, "/")
@@ -419,6 +422,10 @@ func interventionHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	identity, ok := handlers.RequireAdminCapability(w, r, "platform_admin_write")
+	if !ok {
+		return
+	}
 	var req struct {
 		Action            string `json:"action"` // "replay_queue", "revoke_session", "state_reset"
 		TargetMailboxUUID string `json:"target_mailbox_uuid"`
@@ -432,20 +439,23 @@ func interventionHandler(w http.ResponseWriter, r *http.Request) {
 	auditID := "aud_" + strings.ReplaceAll(uuid.New().String(), "-", "")[:12]
 
 	if db != nil {
-		actorUUID := uuid.New()
+		actorUUID := handlers.ResolveActorUUID(identity)
 		var targetUUID *uuid.UUID
 		if parsed, err := uuid.Parse(req.TargetMailboxUUID); err == nil {
 			targetUUID = &parsed
 		}
-		metadataJSON, _ := json.Marshal(map[string]string{
+		metadataJSON := handlers.EnrichAuditMetadata(identity, map[string]any{
 			"reason":   req.Reason,
 			"audit_id": auditID,
 			"client":   "byos-support-crm",
 		})
-		_, _ = db.Exec(r.Context(), `
+		if _, err := db.Exec(r.Context(), `
 			INSERT INTO support_audit_logs (actor_uuid, admin_actor_uuid, action_type, target_mailbox_uuid, metadata)
 			VALUES ($1, $2, $3, $4, $5)
-		`, actorUUID, actorUUID, req.Action, targetUUID, metadataJSON)
+		`, actorUUID, actorUUID, req.Action, targetUUID, metadataJSON); err != nil {
+			http.Error(w, "Failed to commit audit trail", http.StatusInternalServerError)
+			return
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")

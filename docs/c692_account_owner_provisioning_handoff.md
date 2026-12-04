@@ -393,3 +393,74 @@ Stop immediately if any credential is missing/expired, if any Object Lock or IAM
 2. **Unmigrated Registration (`byos_unmigrated_c692aa`):** Provisioned disposable DB with migrations `001`–`057` (`org_recovery_pk.is_nullable = 'NO'`) so `TestRegistrationCompatibilityPreAndPostMigration` passes end-to-end.
 3. **Recovery MFA & Cookie Fixes (`services/api/recovery.go:430`, `recovery_flow_test.go`):** Fixed passkey-only MFA bypass in `changePasswordHandler` (now returns `403` when `mfa_code` is empty), updated reset tests to read `byos_session` cookie, and used `step_up_mfa` challenge for `TestPasswordModificationInvalidatesPendingReactivations`.
 4. **Full Suite Result:** `go vet ./...` and full `go test ./...` in `services/api` passed (`ok byos.email/services/api 92.933s`) against `byos_disposable_c692z` and `byos_unmigrated_c692aa`, with active `byos` untouched.
+
+---
+
+## C6.9.2AB - Password Change, Passkey MFA & Account Recovery Security Review
+
+**Verdict:** **CONDITIONAL PASS** (Report: `docs/c692_password_passkey_recovery_security_c6_9_2ab_report.md`)
+
+1. **Fixes Implemented:** Restricted `changePasswordHandler` (`services/api/recovery.go:418, 437`) to `challenge_type='step_up_mfa'` only (eliminating `webauthn_step_up` & `recovery_reset_totp` MFA bypass); enforced full WebAuthn assertion verification (`wa.BeginLogin` / `wa.ValidateLogin` + UP/UV) on `recovery_reset_passkey` and transactional `FOR UPDATE` locking in `recoveryFlowResetPasswordHandler` (`services/api/recovery_flow.go`); purged `step_up_mfa`/`webauthn_step_up` challenges on logout and password change (`services/api/auth.go`, `recovery.go`).
+2. **Documented Follow-Ups:** `DELETE /v1/auth/passkeys/{id}` and `POST /v1/auth/2fa/totp/verify` (secret overwrite) lack step-up reauthentication and require coordinated `SecurityTab.tsx` + API remediation.
+3. **Verification Blocker:** `go vet ./...` and non-DB unit tests passed, but `byos-postgres` is `Exited (0) 13 hours ago` (not started per C6.9.2AB rules), leaving DB-backed `TestC692AB_*` and full `go test ./...` pending PostgreSQL startup.
+
+---
+
+## C6.9.2AC - MFA Factor Lifecycle Protection & Recovery Verification
+
+**Verdict:** **PASS** (Report: `docs/c692_mfa_factor_lifecycle_c6_9_2ac_report.md`)
+
+1. **API & UI Fixes:** Secured `DELETE /v1/auth/passkeys/{id}` (`services/api/passkeys.go`) and TOTP replacement in `POST /v1/auth/2fa/totp/verify` (`services/api/two_factor.go`) with `pgx.Tx` `FOR UPDATE` + fresh password & MFA/step-up verification, coordinated with `apps/webmail/src/api.ts` and `SecurityTab.tsx`.
+2. **Test & Build Verification:** Started `byos-postgres` via approved `docker compose -f infra/docker-compose.yml start postgres`. Verified `TestC692AB_*` and `TestC692AC_*` (`-count=3`, `ok byos.email/services/api 6.528s`), updated `TestMFAConsistencyAndPasskeyPolicy` (`PASS 0.32s`) to supply step-up reauthentication, and verified `go vet ./...` + full `go test ./...` (`ok byos.email/services/api 90.234s`) against `byos_disposable_c692z` and `byos_unmigrated_c692aa`, plus `apps/webmail` `npm.cmd test` + `npm.cmd run build` (`18.96s`).
+3. **Active DB Isolation:** Confirmed active `byos` database remained untouched (`users_cnt = 2`, `mb_cnt = 2`). No application changes were deployed to running containers.
+
+---
+
+## C6.9.2AD - Live MFA Lifecycle & Account Recovery Verification
+
+**Verdict:** **CONDITIONAL PASS** (Report: `docs/c692_live_mfa_lifecycle_verification_c6_9_2ad_report.md`)
+
+1. **Isolated Live & API Verification:** Executed `TestC692AD_*` + `TestC692AB_*` + `TestC692AC_*` (`-count=3`, `ok byos.email/services/api 20.415s`), `go vet ./...` (exit `0`), full `go test ./...` (`ok byos.email/services/api 170.006s`), `apps/webmail` `npm.cmd test` + `npm.cmd run build` (`16.61s`), and isolated Puppeteer + CDP virtual WebAuthn verification (`tests/browser/test_c692ad_mfa_lifecycle.mjs`, exit `0`, 6 screenshots in `tests/browser/artifacts/c692ad_*.png`) against `byos_disposable_c692z` and `byos_unmigrated_c692aa`. Active `byos` remained untouched (`users_cnt = 2`, `mb_cnt = 2`).
+2. **Findings Documented:** `Confirm Passkey Removal` modal lacks an inline "Verify with Passkey" button for passkey-only users; `auditLog` (`rbac.go:141`) silently no-ops when `passkeys.go`/`two_factor.go` pass `orgID=""`.
+3. **Pending Deployment Gate:** `byos-api` (`sha256:c980fc80...`) and `byos-webmail` (`sha256:f3689e92...`) remain on pre-C6.9.2AC images; `docker compose -f infra/docker-compose.yml up -d --build --no-deps api webmail` awaits explicit user approval.
+
+---
+
+## C6.9.2AE - Passkey-Only Reauthentication & Security Audit Logging
+
+**Verdict:** **PASS** (Report: `docs/c692_passkey_stepup_audit_logging_c6_9_2ae_report.md`)
+
+1. **Passkey-Only UI & Step-Up Binding:** Added **Verify with Passkey** WebAuthn reauthentication to `Confirm Passkey Removal` in `SecurityTab.tsx` (`api.ts` `purpose: "passkey_delete"`), backed by operation- and session-bound single-use `step_up_mfa` tokens (`passkey_delete:<sess>`, `password_change:<sess>`, `totp_replace:<sess>`).
+2. **Security Audit Logging:** Updated `auditLog` (`services/api/rbac.go`) to accept `queryExecer`, resolve real `users.org_id` when `orgID == ""` (never fabricating an org ID), validate UUID `resource_id`, record factor mutations inside `pgx.Tx`, and log failed reauthentication attempts after `tx.Rollback`.
+3. **Verification & Deployment Gate:** `TestC692AB_*`–`TestC692AE_*` (`13.587s`), `go vet ./...` (exit `0`), full `go test ./...` (`143.419s`), `apps/webmail` `npm.cmd test` + `npm.cmd run build`, and both `test_c692ae_passkey_only_reauth.mjs` & `test_c692ad_mfa_lifecycle.mjs` passed against `byos_disposable_c692z` with active `byos` untouched (`users_cnt=2, mb_cnt=2`). Deployment (`docker compose -f infra/docker-compose.yml up -d --build --no-deps api webmail`) awaits explicit user approval.
+
+---
+
+## C6.9.3 - Consolidated Security & Deployment Readiness Audit
+
+**Security Verdict:** **FAIL** | **Deployment Readiness:** **NOT READY FOR LIMITED STAGING / EXTERNAL DATA / REAL EMAIL / PRODUCTION**  
+**Reports:** `docs/c692_consolidated_security_deployment_readiness_c6_9_3_report.md`, `docs/c692_architecture_and_trust_boundaries_c6_9_3.md`, `docs/c692_security_findings_register_c6_9_3.md`
+
+1. **Postfix/Rspamd Discrepancy Resolved:** `byos-postfix`/`byos-rspamd` were started at `2026-11-27T08:20:37Z` (prior to C6.9.2AE's `09:57:00Z` `--no-deps api webmail` deploy); `health.go` only performs 2s TCP dials and returns HTTP `200` even when degraded. All `byos-*` containers are currently `Exited` as of `2026-11-28T11:44+06:00`.
+2. **Key Blocking Findings (`4 Critical`, `11 High`):** `recoveryMethodsHandler` unverified recovery contact overwrite (`C693-CRIT-01`), `admin-api` missing RBAC (`C693-CRIT-02`), `storage-worker` missing `MailboxID` prefix isolation & `Bucket` override (`C693-CRIT-03`), `ExecuteLiveBaseBackup` missing PGDATA (`C693-CRIT-04`), `native-crypto-worker` unauthenticated `/v1/encrypt` (`C693-HIGH-01`), BOLA/BFLA in `import.go`/`tracking.go`/`storage.go`/`caldav.go` (`C693-HIGH-02`–`05`), `sessionStorage` plaintext key persistence (`C693-HIGH-08`), and `030_support_crm.sql` broken `storage_connections` `REVOKE` (`C693-HIGH-09`).
+3. **Next:** Await owner review and approval of the 5-milestone remediation roadmap (`C6.9.4`–`C6.9.8`).
+
+---
+
+## C6.9.4 - Authentication, Recovery & Admin API RBAC Hardening
+
+**Verdict:** **PASS** (Report: `docs/c692_auth_recovery_admin_rbac_hardening_c6_9_4_report.md`, Matrix: `docs/c692_admin_api_route_permission_matrix_c6_9_4.md`, Port Migration: `docs/c692_api_host_port_migration_c6_9_4_report.md`)
+
+1. **Recovery-Methods (`C693-CRIT-01`):** Hardened `POST /v1/auth/2fa/recovery-methods` and `POST /v1/auth/recovery-contacts/confirm` (`services/api/two_factor.go`, `passkeys.go`) inside `pgx.Tx FOR UPDATE` with password, `step_up_mfa` (`recovery_methods_update:<sess>`), mandatory `VerifyChallengeOTP` user+destination binding, and `auditLog`.
+2. **Admin API RBAC & Actor Attribution (`C693-CRIT-02`):** Enforced `RequireAdminCapability` across all 31 Admin API routes, removed dev-mode missing-identity fallback in `checkQueuePermission`, and replaced hardcoded `"Sarah Chen (Tier 2)"` / random `uuid.New()` actor UUIDs with deterministic `ResolveActorUUID(identity)` + `EnrichAuditMetadata`.
+3. **Verification & Gates (Gate A, A2, B COMPLETED):** Gate A (`byos-postgres` `Up (healthy)`), Gate A2 (`byos-redis` `Up (healthy)`), and Gate B (`docker compose -f infra/docker-compose.yml up -d --build --no-deps api admin-api`) executed cleanly. Verified complete `services/api` `go test -count=1 ./...` (`ok 179.941s`), `services/admin-api` `go test -count=1 ./...` (`ok 1.921s`, `handlers 6.142s`), `go vet ./...`, and `apps/webmail` + `apps/control-plane` tests/builds. Host API port migrated to `127.0.0.1:18080:8080` (`byos-api` `Up`, `/health` `200 OK`) alongside `byos-admin-api` (`127.0.0.1:8087:8087`, live RBAC/fail-closed checks verified), with `byos-inbound-bridge`/`byos-postfix`/`byos-mailpit` stopped, SMTP ports closed, and active `byos` untouched (`users_cnt=2, mb_cnt=2`).
+
+---
+
+## C6.9.5 - Private-Mailbox BOLA/BFLA & Database Grant Remediation
+
+**Verdict:** **PASS** (Report: `docs/c692_private_mailbox_authorization_database_grants_c6_9_5_report.md`, Route Matrix: `docs/c692_private_mailbox_route_authorization_matrix_c6_9_5.md`, Role/ACL Matrix: `docs/c692_postgres_runtime_role_privilege_matrix_c6_9_5.md`)
+
+1. **Private-Mailbox BOLA/BFLA (`C693-HIGH-02`–`05`):** Remediated `import.go`, `tracking.go`, `storage.go`, and `caldav.go` to enforce `verifyUserMailboxSession`, org `admin`/`owner` checks on org storage, and `ON CONFLICT` cross-mailbox overwrite guards (`409`).
+2. **Database Grants & Least-Privilege Runtime Role (`C693-HIGH-09`, `C693-HIGH-11`):** Created `infra/postgres/migrations/076_c695_storage_acl_and_api_runtime_role.sql` fixing `storage_connections` ACLs for `role_support_agent` and provisioning non-superuser `role_api_runtime`.
+3. **Verification & Gates (Gate A & Gate B COMPLETED):** Verified `go vet ./...`, `TestC695_*` (`1.250s`), `TestC695_DatabaseURLFileSupport` (`0.143s`), complete `services/api` `go test -count=1 ./...` (`100.679s`) under `role_api_runtime`, clean `001`–`076` migration sequence, and `services/admin-api` regression suite (`1.227s` / `4.488s`). Gate A applied `076` to active `byos`, and Gate B deployed `byos-api` only on `127.0.0.1:18080:8080` using Docker secret `/run/secrets/api_database_url` (`DATABASE_URL_FILE`, `session_user = current_user = role_api_runtime`), with `byos` untouched (`users_cnt=2, mb_cnt=2`) and SMTP ports closed. Ready to proceed to `C6.9.6` upon owner approval.

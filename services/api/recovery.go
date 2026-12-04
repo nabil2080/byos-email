@@ -413,12 +413,14 @@ func changePasswordHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			if !validMFA {
 				var chID string
+				expectedDest := "password_change:" + stepUpSessionBinding(r)
 				err := conn.QueryRow(ctx, `
 					DELETE FROM auth_challenges
-					WHERE user_id=$1 AND challenge_type IN ('step_up_mfa', 'webauthn_step_up', 'recovery_reset_totp')
+					WHERE user_id=$1 AND challenge_type='step_up_mfa'
 					  AND challenge_token=$2 AND expires_at > NOW()
+					  AND (destination IN ('passkey', 'totp') OR destination = $3)
 					RETURNING id::text
-				`, userID, mfaCode).Scan(&chID)
+				`, userID, mfaCode, expectedDest).Scan(&chID)
 				if err == nil {
 					validMFA = true
 				}
@@ -435,12 +437,14 @@ func changePasswordHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			var chID string
+			expectedDest := "password_change:" + stepUpSessionBinding(r)
 			err := conn.QueryRow(ctx, `
 				DELETE FROM auth_challenges
-				WHERE user_id=$1 AND challenge_type IN ('step_up_mfa', 'webauthn_step_up', 'recovery_reset_totp')
+				WHERE user_id=$1 AND challenge_type='step_up_mfa'
 				  AND challenge_token=$2 AND expires_at > NOW()
+				  AND (destination IN ('passkey', 'totp') OR destination = $3)
 				RETURNING id::text
-			`, userID, mfaCode).Scan(&chID)
+			`, userID, mfaCode, expectedDest).Scan(&chID)
 			if err != nil {
 				http.Error(w, "invalid two-factor authentication code", http.StatusUnauthorized)
 				return
@@ -576,6 +580,7 @@ func changePasswordHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to rotate sessions", http.StatusInternalServerError)
 		return
 	}
+	_, _ = tx.Exec(ctx, `DELETE FROM auth_challenges WHERE user_id=$1 AND challenge_type IN ('step_up_mfa', 'webauthn_step_up')`, userID)
 	if err := tx.Commit(ctx); err != nil {
 		http.Error(w, "failed to commit", http.StatusInternalServerError)
 		return

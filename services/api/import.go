@@ -124,15 +124,8 @@ func importBeginHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close(ctx)
 
-	var authorizedID string
-	err = conn.QueryRow(ctx, `
-		SELECT m.id::text
-		FROM mailboxes m
-		JOIN users u ON u.org_id = m.org_id
-		WHERE m.id = $1 AND u.id = $2 AND u.is_active = true AND m.is_active = true
-	`, req.MailboxID, userID).Scan(&authorizedID)
-	if err != nil {
-		http.Error(w, "forbidden or mailbox not found", http.StatusForbidden)
+	if status, errMsg, authOk := verifyUserMailboxSession(r, userID, req.MailboxID, conn, ctx); !authOk {
+		http.Error(w, errMsg, status)
 		return
 	}
 
@@ -721,13 +714,18 @@ func importJobCreateHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close(ctx)
 
-	var authID string
-	err = conn.QueryRow(ctx, `
-		SELECT m.id::text FROM mailboxes m JOIN users u ON u.org_id=m.org_id
-		WHERE m.id=$1 AND u.id=$2 AND u.is_active=true AND m.is_active=true
-	`, req.MailboxID, userID).Scan(&authID)
-	if err != nil {
-		http.Error(w, "forbidden or mailbox not found", http.StatusForbidden)
+	req.Provider = strings.ToLower(strings.TrimSpace(req.Provider))
+	if req.Provider != "gmail" && req.Provider != "outlook" {
+		http.Error(w, "invalid provider; must be 'gmail' or 'outlook'", http.StatusBadRequest)
+		return
+	}
+	if req.TotalMessages < 0 {
+		http.Error(w, "total_messages must be non-negative", http.StatusBadRequest)
+		return
+	}
+
+	if status, errMsg, authOk := verifyUserMailboxSession(r, userID, req.MailboxID, conn, ctx); !authOk {
+		http.Error(w, errMsg, status)
 		return
 	}
 
@@ -736,7 +734,7 @@ func importJobCreateHandler(w http.ResponseWriter, r *http.Request) {
 		INSERT INTO import_jobs (mailbox_id, provider, status, total_messages)
 		VALUES ($1, $2, 'running', $3)
 		RETURNING id::text
-	`, req.MailboxID, strings.ToLower(req.Provider), req.TotalMessages).Scan(&jobID)
+	`, req.MailboxID, req.Provider, req.TotalMessages).Scan(&jobID)
 	if err != nil {
 		http.Error(w, "failed to create import job: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -796,9 +794,31 @@ func importJobCompleteHandler(w http.ResponseWriter, r *http.Request) {
 	if status == "" {
 		status = "completed"
 	}
+	if status != "completed" && status != "failed" && status != "cancelled" {
+		http.Error(w, "invalid status; must be 'completed', 'failed', or 'cancelled'", http.StatusBadRequest)
+		return
+	}
+	if req.ImportedMessages < 0 || req.SkippedMessages < 0 || req.FailedMessages < 0 {
+		http.Error(w, "message counts must be non-negative", http.StatusBadRequest)
+		return
+	}
+
+	var jobMailboxID string
+	if err := conn.QueryRow(ctx, `SELECT mailbox_id::text FROM import_jobs WHERE id = $1`, req.JobID).Scan(&jobMailboxID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			http.Error(w, "job not found or unauthorized", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "failed to look up job", http.StatusInternalServerError)
+		return
+	}
+	if authStatus, errMsg, authOk := verifyUserMailboxSession(r, userID, jobMailboxID, conn, ctx); !authOk {
+		http.Error(w, errMsg, authStatus)
+		return
+	}
 
 	tag, err := conn.Exec(ctx, `
-		UPDATE import_jobs ij
+		UPDATE import_jobs
 		SET status = $1,
 		    imported_messages = $2,
 		    skipped_messages = $3,
@@ -806,10 +826,8 @@ func importJobCompleteHandler(w http.ResponseWriter, r *http.Request) {
 		    error_message = NULLIF($5, ''),
 		    completed_at = NOW(),
 		    updated_at = NOW()
-		FROM mailboxes m
-		JOIN users u ON u.org_id = m.org_id
-		WHERE ij.id = $6 AND ij.mailbox_id = m.id AND u.id = $7 AND u.is_active = true
-	`, status, req.ImportedMessages, req.SkippedMessages, req.FailedMessages, req.ErrorMessage, req.JobID, userID)
+		WHERE id = $6 AND mailbox_id = $7
+	`, status, req.ImportedMessages, req.SkippedMessages, req.FailedMessages, req.ErrorMessage, req.JobID, jobMailboxID)
 	if err != nil {
 		http.Error(w, "failed to update job: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -1034,6 +1052,7 @@ func mailboxStorageStoreHandler(w http.ResponseWriter, r *http.Request) {
 	storeReq.Header.Set("X-Object-Key", objectKey)
 	storeReq.Header.Set("X-Mailbox-ID", mailboxID)
 	setStorageInternalAuth(storeReq)
+	setStorageCapabilityAuth(storeReq, "store", userID, mailboxID, "mailboxes/"+mailboxID+"/")
 	storeReq.ContentLength = int64(len(rawData))
 
 	client := &http.Client{Timeout: 30 * time.Second}
@@ -1112,6 +1131,7 @@ func mailboxStorageRetrieveHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	retReq.Header.Set("Content-Type", "application/json")
 	setStorageInternalAuth(retReq)
+	setStorageCapabilityAuth(retReq, "retrieve", userID, mailboxID, "mailboxes/"+mailboxID+"/")
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	retResp, err := client.Do(retReq)
@@ -1202,6 +1222,7 @@ func mailboxStorageListHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setStorageInternalAuth(listReq)
+	setStorageCapabilityAuth(listReq, "list", userID, mailboxID, "mailboxes/"+mailboxID+"/")
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	listResp, err := client.Do(listReq)
@@ -1298,6 +1319,7 @@ func mailboxStorageDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	delReq.Header.Set("Content-Type", "application/json")
 	setStorageInternalAuth(delReq)
+	setStorageCapabilityAuth(delReq, "delete", userID, mailboxID, "mailboxes/"+mailboxID+"/")
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	delResp, err := client.Do(delReq)

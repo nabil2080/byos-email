@@ -67,6 +67,7 @@ func profilePhotoHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		retReq.Header.Set("Content-Type", "application/json")
 		setStorageInternalAuth(retReq)
+		setStorageCapabilityAuth(retReq, "retrieve", userID, mailboxID, "mailboxes/"+mailboxID+"/")
 		client := &http.Client{Timeout: 30 * time.Second}
 		retResp, err := client.Do(retReq)
 		if err != nil {
@@ -138,6 +139,7 @@ func profilePhotoHandler(w http.ResponseWriter, r *http.Request) {
 		storeReq.Header.Set("X-Object-Key", storageKey)
 		storeReq.Header.Set("X-Mailbox-ID", mailboxID)
 		setStorageInternalAuth(storeReq)
+		setStorageCapabilityAuth(storeReq, "store", userID, mailboxID, "mailboxes/"+mailboxID+"/")
 		storeReq.ContentLength = int64(len(rawData))
 
 		client := &http.Client{Timeout: 30 * time.Second}
@@ -173,6 +175,7 @@ func profilePhotoHandler(w http.ResponseWriter, r *http.Request) {
 			if delReq != nil {
 				delReq.Header.Set("Content-Type", "application/json")
 				setStorageInternalAuth(delReq)
+				setStorageCapabilityAuth(delReq, "delete", userID, mailboxID, "mailboxes/"+mailboxID+"/")
 				_, _ = client.Do(delReq)
 			}
 		}
@@ -193,6 +196,7 @@ func profilePhotoHandler(w http.ResponseWriter, r *http.Request) {
 			if delReq != nil {
 				delReq.Header.Set("Content-Type", "application/json")
 				setStorageInternalAuth(delReq)
+				setStorageCapabilityAuth(delReq, "delete", userID, mailboxID, "mailboxes/"+mailboxID+"/")
 				_, _ = (&http.Client{Timeout: 10 * time.Second}).Do(delReq)
 			}
 		}

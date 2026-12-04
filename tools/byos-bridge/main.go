@@ -298,7 +298,7 @@ func submitBridgeOutbound(cfg *BridgeConfig, from, to string, rawData []byte) er
 }
 
 func main() {
-	apiURL := flag.String("api-url", "http://127.0.0.1:8080", "BYOS API URL")
+	apiURL := flag.String("api-url", "http://127.0.0.1:18080", "BYOS API URL")
 	mailboxID := flag.String("mailbox-id", "", "Mailbox UUID")
 	token := flag.String("token", "", "Bridge access token (byos_bridge_...)")
 	imapPort := flag.String("imap-port", "1143", "Local IMAP listening port")

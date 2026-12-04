@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-webauthn/webauthn/protocol"
+	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -128,16 +130,30 @@ func recoveryFlowRequestHandler(w http.ResponseWriter, r *http.Request) {
 	_ = conn.QueryRow(ctx, `SELECT id::text, COALESCE(wrapped_sk_user, '') FROM mailboxes WHERE user_id=$1 AND is_active=true LIMIT 1`, userID).Scan(&mailboxID, &wrappedSkUser)
 
 	if method == "passkey" {
-		var pkCount int
-		_ = conn.QueryRow(ctx, `SELECT COUNT(*) FROM user_passkeys WHERE user_id=$1`, userID).Scan(&pkCount)
-		if pkCount == 0 {
+		waUser, err := loadWebAuthnUser(ctx, conn, userID)
+		if err != nil || len(waUser.Credentials) == 0 {
 			http.Error(w, "no passkeys registered for this account", http.StatusBadRequest)
+			return
+		}
+		wa, err := getWebAuthn(r)
+		if err != nil {
+			http.Error(w, "webauthn configuration error", http.StatusInternalServerError)
+			return
+		}
+		assertion, sessionData, err := wa.BeginLogin(waUser)
+		if err != nil {
+			http.Error(w, "failed to begin passkey recovery", http.StatusInternalServerError)
+			return
+		}
+		sessionJSON, err := json.Marshal(sessionData)
+		if err != nil {
+			http.Error(w, "failed to marshal session data", http.StatusInternalServerError)
 			return
 		}
 		_, err = conn.Exec(ctx, `
 			INSERT INTO auth_challenges (user_id, challenge_type, challenge_token, destination, expires_at)
-			VALUES ($1, 'recovery_reset_passkey', $2, 'passkey', $3)
-		`, userID, challengeToken, expiresAt)
+			VALUES ($1, 'recovery_reset_passkey', $2, $3, $4)
+		`, userID, sessionData.Challenge, string(sessionJSON), expiresAt)
 		if err != nil {
 			http.Error(w, "failed to create recovery challenge", http.StatusInternalServerError)
 			return
@@ -145,12 +161,13 @@ func recoveryFlowRequestHandler(w http.ResponseWriter, r *http.Request) {
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
-			"challenge_token":    challengeToken,
+			"challenge_token":    sessionData.Challenge,
 			"method":             "passkey",
 			"destination_masked": "Hardware Security Key / Biometrics",
 			"expires_at":         expiresAt.Format(time.RFC3339),
 			"mailbox_id":         mailboxID,
 			"wrapped_sk_user":    wrappedSkUser,
+			"publicKey":          assertion.Response,
 		})
 		return
 	}
@@ -267,13 +284,21 @@ func recoveryFlowResetPasswordHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close(ctx)
 
-	var challengeID, userID, challengeType string
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		http.Error(w, "failed to start transaction", http.StatusInternalServerError)
+		return
+	}
+	defer tx.Rollback(ctx)
+
+	var challengeID, userID, challengeType, destination string
 	var expectedCode *string
-	err = conn.QueryRow(ctx, `
-		SELECT id::text, user_id::text, challenge_type, verification_code
+	err = tx.QueryRow(ctx, `
+		SELECT id::text, user_id::text, challenge_type, COALESCE(destination, ''), verification_code
 		FROM auth_challenges
 		WHERE challenge_token=$1 AND expires_at > NOW()
-	`, challengeToken).Scan(&challengeID, &userID, &challengeType, &expectedCode)
+		FOR UPDATE
+	`, challengeToken).Scan(&challengeID, &userID, &challengeType, &destination, &expectedCode)
 	if err != nil {
 		http.Error(w, "invalid or expired recovery challenge", http.StatusBadRequest)
 		return
@@ -282,7 +307,8 @@ func recoveryFlowResetPasswordHandler(w http.ResponseWriter, r *http.Request) {
 	// 1. Check attempt counter
 	_, exceeded, _ := CheckAndIncrementOTPAttempts(ctx, challengeToken)
 	if exceeded {
-		_, _ = conn.Exec(ctx, `DELETE FROM auth_challenges WHERE challenge_token=$1`, challengeToken)
+		_, _ = tx.Exec(ctx, `DELETE FROM auth_challenges WHERE challenge_token=$1`, challengeToken)
+		_ = tx.Commit(ctx)
 		ClearOTPAttempts(ctx, challengeToken)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -295,23 +321,45 @@ func recoveryFlowResetPasswordHandler(w http.ResponseWriter, r *http.Request) {
 	// Verify verification code based on challenge type
 	if challengeType == "recovery_reset_totp" {
 		var totpSecret *string
-		err = conn.QueryRow(ctx, `SELECT totp_secret FROM users WHERE id=$1`, userID).Scan(&totpSecret)
+		err = tx.QueryRow(ctx, `SELECT totp_secret FROM users WHERE id=$1`, userID).Scan(&totpSecret)
 		if err != nil || totpSecret == nil {
 			http.Error(w, "invalid authenticator code", http.StatusUnauthorized)
 			return
 		}
-		consumed, err := verifyAndConsumeTOTP(ctx, conn, userID, *totpSecret, code)
+		consumed, err := verifyAndConsumeTOTP(ctx, tx, userID, *totpSecret, code)
 		if err != nil || !consumed {
 			http.Error(w, "invalid authenticator code", http.StatusUnauthorized)
 			return
 		}
 	} else if challengeType == "recovery_reset_passkey" {
-		var passkeyFound bool
-		err = conn.QueryRow(ctx, `
-			SELECT EXISTS(SELECT 1 FROM user_passkeys WHERE user_id=$1 AND (credential_id=$2 OR id::text=$2))
-		`, userID, code).Scan(&passkeyFound)
-		if err != nil || !passkeyFound {
-			http.Error(w, "invalid or unrecognized passkey verification", http.StatusUnauthorized)
+		parsedAssertion, err := protocol.ParseCredentialRequestResponseBytes([]byte(code))
+		if err != nil {
+			http.Error(w, "invalid passkey assertion", http.StatusUnauthorized)
+			return
+		}
+		var sessionData webauthn.SessionData
+		if err := json.Unmarshal([]byte(destination), &sessionData); err != nil {
+			http.Error(w, "invalid or corrupted recovery challenge", http.StatusUnauthorized)
+			return
+		}
+		waUser, err := loadWebAuthnUser(ctx, conn, userID)
+		if err != nil {
+			http.Error(w, "user not found", http.StatusUnauthorized)
+			return
+		}
+		wa, err := getWebAuthn(r)
+		if err != nil {
+			http.Error(w, "webauthn configuration error", http.StatusInternalServerError)
+			return
+		}
+		cred, err := wa.ValidateLogin(waUser, sessionData, parsedAssertion)
+		if err != nil {
+			http.Error(w, "passkey verification failed", http.StatusUnauthorized)
+			return
+		}
+		flags := parsedAssertion.Response.AuthenticatorData.Flags
+		if !flags.HasUserPresent() || !flags.HasUserVerified() || cred.Authenticator.CloneWarning {
+			http.Error(w, "passkey user verification failed", http.StatusUnauthorized)
 			return
 		}
 	} else if challengeType == "recovery_reset" {
@@ -325,9 +373,10 @@ func recoveryFlowResetPasswordHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Clear attempts and delete challenge immediately to prevent reuse
+	// Clear attempts and delete challenge immediately inside transaction to prevent concurrent reuse
 	ClearOTPAttempts(ctx, challengeToken)
-	_, _ = conn.Exec(ctx, `DELETE FROM auth_challenges WHERE id=$1`, challengeID)
+	_, _ = tx.Exec(ctx, `DELETE FROM auth_challenges WHERE id=$1`, challengeID)
+	_, _ = tx.Exec(ctx, `DELETE FROM auth_challenges WHERE user_id=$1 AND challenge_type IN ('step_up_mfa', 'webauthn_step_up')`, userID)
 
 	// Hash new password
 	hash, err := hashPassword(newPassword)
@@ -335,13 +384,6 @@ func recoveryFlowResetPasswordHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to hash password", http.StatusInternalServerError)
 		return
 	}
-
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		http.Error(w, "failed to start transaction", http.StatusInternalServerError)
-		return
-	}
-	defer tx.Rollback(ctx)
 
 	// Canonical Lock Order: 1. Lock all active mailbox parent rows for this user FIRST
 	mRows, err := tx.Query(ctx, `

@@ -559,6 +559,7 @@ func bridgeOutboundSendHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cryptoReq.Header.Set("Content-Type", "application/json")
+	setCryptoInternalAuth(cryptoReq)
 	cryptoResp, err := http.DefaultClient.Do(cryptoReq)
 	if err != nil || cryptoResp.StatusCode != http.StatusOK {
 		if cryptoResp != nil {

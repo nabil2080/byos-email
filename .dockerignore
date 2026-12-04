@@ -6,5 +6,6 @@
 tests/browser/artifacts
 scratch
 backups
+infra/secrets
 *.key
 *.log
