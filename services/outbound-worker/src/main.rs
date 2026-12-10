@@ -15,7 +15,7 @@ use std::{
     env,
     future::Future,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
         Arc, OnceLock, RwLock,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -23,7 +23,7 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
-    time::{interval, sleep, timeout, MissedTickBehavior},
+    time::{interval, sleep, sleep_until, timeout, MissedTickBehavior},
 };
 use tokio_postgres::{Client, NoTls};
 use tracing::{debug, error, info, warn};
@@ -708,6 +708,123 @@ pub enum ShutdownSignalKind {
     CtrlC,
 }
 
+#[derive(Clone, Debug)]
+pub struct ShutdownController {
+    inner: Arc<ShutdownControllerInner>,
+}
+
+#[derive(Debug)]
+struct ShutdownControllerInner {
+    requested: AtomicBool,
+    sync_global: bool,
+    timeout: Duration,
+    notify: tokio::sync::Notify,
+    deadline: std::sync::Mutex<Option<Instant>>,
+    trigger_count: AtomicUsize,
+}
+
+impl ShutdownController {
+    pub fn for_process(timeout: Duration) -> Self {
+        Self::new_inner(timeout, true)
+    }
+
+    pub fn new_isolated(timeout: Duration) -> Self {
+        Self::new_inner(timeout, false)
+    }
+
+    pub fn global_view(timeout: Duration) -> Self {
+        let controller = Self::new_inner(timeout, true);
+        if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+            controller.ensure_deadline_initialized();
+        }
+        controller
+    }
+
+    fn new_inner(timeout: Duration, sync_global: bool) -> Self {
+        Self {
+            inner: Arc::new(ShutdownControllerInner {
+                requested: AtomicBool::new(false),
+                sync_global,
+                timeout,
+                notify: tokio::sync::Notify::new(),
+                deadline: std::sync::Mutex::new(None),
+                trigger_count: AtomicUsize::new(0),
+            }),
+        }
+    }
+
+    fn ensure_deadline_initialized(&self) {
+        let mut guard = self.inner.deadline.lock().unwrap();
+        if guard.is_none() {
+            *guard = Some(Instant::now() + self.inner.timeout);
+        }
+    }
+
+    /// Idempotently marks shutdown requested. Returns `true` only on the first transition.
+    pub fn trigger(&self, _signal: ShutdownSignalKind) -> bool {
+        self.inner.trigger_count.fetch_add(1, Ordering::SeqCst);
+        let first_local = self
+            .inner
+            .requested
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok();
+        let first = if self.inner.sync_global {
+            let first_global = SHUTDOWN_REQUESTED
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok();
+            first_local && first_global
+        } else {
+            first_local
+        };
+        if first || self.inner.deadline.lock().unwrap().is_none() {
+            self.ensure_deadline_initialized();
+        }
+        self.inner.notify.notify_waiters();
+        first
+    }
+
+    pub fn is_requested(&self) -> bool {
+        if self.inner.requested.load(Ordering::SeqCst) {
+            return true;
+        }
+        if self.inner.sync_global && SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+            self.inner.requested.store(true, Ordering::SeqCst);
+            self.ensure_deadline_initialized();
+            return true;
+        }
+        false
+    }
+
+    pub fn trigger_count(&self) -> usize {
+        self.inner.trigger_count.load(Ordering::SeqCst)
+    }
+
+    pub fn shutdown_timeout(&self) -> Duration {
+        self.inner.timeout
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        if !self.is_requested() {
+            return None;
+        }
+        self.ensure_deadline_initialized();
+        *self.inner.deadline.lock().unwrap()
+    }
+
+    pub fn remaining_budget(&self) -> Option<Duration> {
+        self.deadline()
+            .map(|d| d.saturating_duration_since(Instant::now()))
+    }
+
+    pub async fn wait(&self) {
+        let notified = self.inner.notify.notified();
+        if self.is_requested() {
+            return;
+        }
+        notified.await;
+    }
+}
+
 pub async fn wait_for_shutdown() -> ShutdownSignalKind {
     #[cfg(unix)]
     {
@@ -723,6 +840,101 @@ pub async fn wait_for_shutdown() -> ShutdownSignalKind {
     {
         tokio::signal::ctrl_c().await.ok();
         ShutdownSignalKind::CtrlC
+    }
+}
+
+/// Installs OS signal listeners synchronously before spawning a background task that
+/// forwards every SIGTERM/SIGINT (or Ctrl+C) idempotently into `ShutdownController`.
+pub fn spawn_shutdown_signal_listener(shutdown: ShutdownController) -> tokio::task::JoinHandle<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).expect("failed to install SIGTERM handler");
+        let mut sigint = signal(SignalKind::interrupt()).expect("failed to install SIGINT handler");
+        tokio::spawn(async move {
+            loop {
+                let sig = tokio::select! {
+                    res = sigterm.recv() => {
+                        if res.is_none() { break; }
+                        ShutdownSignalKind::Sigterm
+                    }
+                    res = sigint.recv() => {
+                        if res.is_none() { break; }
+                        ShutdownSignalKind::Sigint
+                    }
+                };
+                if shutdown.trigger(sig) {
+                    info!(
+                        signal = ?sig,
+                        shutdown_timeout_secs = shutdown.shutdown_timeout().as_secs(),
+                        "shutdown signal received: initiating graceful shutdown"
+                    );
+                } else {
+                    info!(
+                        signal = ?sig,
+                        trigger_count = shutdown.trigger_count(),
+                        "duplicate shutdown signal ignored; graceful shutdown already in progress"
+                    );
+                }
+            }
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::spawn(async move {
+            while tokio::signal::ctrl_c().await.is_ok() {
+                if shutdown.trigger(ShutdownSignalKind::CtrlC) {
+                    info!(
+                        signal = ?ShutdownSignalKind::CtrlC,
+                        shutdown_timeout_secs = shutdown.shutdown_timeout().as_secs(),
+                        "shutdown signal received: initiating graceful shutdown"
+                    );
+                } else {
+                    info!(
+                        signal = ?ShutdownSignalKind::CtrlC,
+                        trigger_count = shutdown.trigger_count(),
+                        "duplicate shutdown signal ignored; graceful shutdown already in progress"
+                    );
+                }
+            }
+        })
+    }
+}
+
+pub async fn run_outbound_worker_loop_with_cycle<FCycle, FCycleFut>(
+    poll_interval: Duration,
+    reconcile_interval: Duration,
+    shutdown: &ShutdownController,
+    mut on_cycle: FCycle,
+) where
+    FCycle: FnMut(bool) -> FCycleFut,
+    FCycleFut: Future<Output = ()>,
+{
+    let mut last_reconcile = Instant::now();
+    loop {
+        if shutdown.is_requested() {
+            info!(
+                shutdown_timeout_secs = shutdown.shutdown_timeout().as_secs(),
+                "graceful shutdown active before poll cycle: exiting worker loop cleanly"
+            );
+            break;
+        }
+        let do_reconcile = last_reconcile.elapsed() >= reconcile_interval;
+        on_cycle(do_reconcile).await;
+        if do_reconcile {
+            last_reconcile = Instant::now();
+        }
+        if shutdown.is_requested() {
+            info!("graceful shutdown completed in-flight poll pass: exiting worker loop cleanly");
+            break;
+        }
+        tokio::select! {
+            _ = shutdown.wait() => {
+                info!("shutdown signal received while idle, terminating outbound-worker cleanly");
+                break;
+            }
+            _ = sleep(poll_interval) => {}
+        }
     }
 }
 
@@ -769,19 +981,31 @@ async fn main() -> Result<()> {
         }
     });
 
+    let api_addr = env::var("BYOS_API_ADDR").unwrap_or_else(|_| "api:8080".into());
+    let lease_config = LeaseConfig::from_env();
+    let shutdown = ShutdownController::for_process(lease_config.shutdown_timeout);
+
     // Load rate limits cache
     load_rate_limits(&client).await;
     // Refresh every 5m via separate connection
     let pg_url_clone = pg_url.clone();
+    let rate_shutdown = shutdown.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(300));
         loop {
-            interval.tick().await;
-            if let Ok((rc, conn)) = tokio_postgres::connect(&pg_url_clone, NoTls).await {
-                tokio::spawn(async move {
-                    if let Err(e) = conn.await { tracing::warn!("refresh pg conn error: {}", e); }
-                });
-                load_rate_limits(&rc).await;
+            tokio::select! {
+                _ = rate_shutdown.wait() => break,
+                _ = interval.tick() => {
+                    if rate_shutdown.is_requested() {
+                        break;
+                    }
+                    if let Ok((rc, conn)) = tokio_postgres::connect(&pg_url_clone, NoTls).await {
+                        tokio::spawn(async move {
+                            if let Err(e) = conn.await { tracing::warn!("refresh pg conn error: {}", e); }
+                        });
+                        load_rate_limits(&rc).await;
+                    }
+                }
             }
         }
     });
@@ -790,61 +1014,71 @@ async fn main() -> Result<()> {
     verify_least_privilege(&client).await;
     verify_queue_lease_schema(&client).await?;
 
-    let api_addr = env::var("BYOS_API_ADDR").unwrap_or_else(|_| "api:8080".into());
-    let lease_config = LeaseConfig::from_env();
     info!(
-        "outbound-worker polling every {}ms, postfix={}, redis={}, api={}, lease_owner={}, lease_ttl={}s, renew_interval={}s",
+        "outbound-worker polling every {}ms, postfix={}, redis={}, api={}, lease_owner={}, lease_ttl={}s, renew_interval={}s, shutdown_timeout={}s",
         poll_ms,
         postfix_addr,
         redis_url,
         api_addr,
         lease_config.lease_owner,
         lease_config.lease_ttl.as_secs(),
-        lease_config.renew_interval.as_secs()
+        lease_config.renew_interval.as_secs(),
+        lease_config.shutdown_timeout.as_secs()
     );
     info!("scheduled poller: filtering WHERE is_path_a = false");
 
     // Reconcile delivered-but-pending scheduled messages on startup
-    reconcile_delivered_scheduled(&client, &api_addr).await;
-    let mut last_reconcile = Instant::now();
+    reconcile_delivered_scheduled_with_shutdown(&client, &api_addr, &shutdown).await;
 
-    let shutdown_notify = Arc::new(tokio::sync::Notify::new());
-    let shutdown_notify_clone = shutdown_notify.clone();
-    tokio::spawn(async move {
-        let sig = wait_for_shutdown().await;
-        info!("shutdown signal {:?} received: initiating graceful shutdown", sig);
-        SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
-        shutdown_notify_clone.notify_waiters();
-    });
+    let _shutdown_listener = spawn_shutdown_signal_listener(shutdown.clone());
 
-    let shutdown_timeout = lease_config.shutdown_timeout;
-
-    loop {
-        if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
-            info!(
-                "graceful shutdown initiated: stopping new claims, allowing in-flight work to complete (timeout={}s)",
-                shutdown_timeout.as_secs()
-            );
-            break;
-        }
-        if last_reconcile.elapsed() >= Duration::from_secs(300) {
-            reconcile_delivered_scheduled(&client, &api_addr).await;
-            last_reconcile = Instant::now();
-        }
-        if let Err(e) = poll_scheduled(&mut client, &api_addr, redis_client.as_ref()).await {
-            warn!("scheduled poll error: {}", e);
-        }
-        if let Err(e) = poll_once_with_config(&mut client, &sk, &dkim_dek, &postfix_addr, &api_addr, redis_client.as_ref(), &lease_config).await {
-            warn!("poll error: {}", e);
-        }
-        tokio::select! {
-            _ = shutdown_notify.notified() => {
-                info!("shutdown signal received while idle, terminating outbound-worker cleanly");
-                break;
+    let worker_state = std::cell::RefCell::new(&mut client);
+    run_outbound_worker_loop_with_cycle(
+        Duration::from_millis(poll_ms),
+        Duration::from_secs(300),
+        &shutdown,
+        |do_reconcile| {
+            let worker_state = &worker_state;
+            let sk = &sk;
+            let dkim_dek = &dkim_dek;
+            let postfix_addr = &postfix_addr;
+            let api_addr = &api_addr;
+            let redis_ref = redis_client.as_ref();
+            let lease_config = &lease_config;
+            let shutdown = &shutdown;
+            async move {
+                let mut pg = worker_state.borrow_mut();
+                if do_reconcile && !shutdown.is_requested() {
+                    reconcile_delivered_scheduled_with_shutdown(&*pg, api_addr, shutdown).await;
+                }
+                if shutdown.is_requested() {
+                    return;
+                }
+                if let Err(e) = poll_scheduled_with_shutdown(&mut pg, api_addr, redis_ref, shutdown).await {
+                    warn!("scheduled poll error: {}", e);
+                }
+                if shutdown.is_requested() {
+                    info!("graceful shutdown active after scheduled poll: stopping before outbound batch claim");
+                    return;
+                }
+                if let Err(e) = poll_once_with_shutdown(
+                    &mut pg,
+                    sk,
+                    dkim_dek,
+                    postfix_addr,
+                    api_addr,
+                    redis_ref,
+                    lease_config,
+                    shutdown,
+                )
+                .await
+                {
+                    warn!("poll error: {}", e);
+                }
             }
-            _ = sleep(Duration::from_millis(poll_ms)) => {}
-        }
-    }
+        },
+    )
+    .await;
     info!("outbound-worker exited cleanly");
     Ok(())
 }
@@ -983,7 +1217,37 @@ async fn verify_queue_lease_schema<C: tokio_postgres::GenericClient>(client: &C)
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn poll_scheduled(client: &mut Client, api_addr: &str, redis_client: Option<&redis::Client>) -> Result<()> {
+    let shutdown = ShutdownController::global_view(Duration::from_secs(25));
+    poll_scheduled_with_shutdown(client, api_addr, redis_client, &shutdown).await
+}
+
+async fn poll_scheduled_with_shutdown(
+    client: &mut Client,
+    api_addr: &str,
+    redis_client: Option<&redis::Client>,
+    shutdown: &ShutdownController,
+) -> Result<()> {
+    poll_scheduled_with_shutdown_and_hook(client, api_addr, redis_client, shutdown, || async {}).await
+}
+
+async fn poll_scheduled_with_shutdown_and_hook<FHook, FHookFut>(
+    client: &mut Client,
+    api_addr: &str,
+    redis_client: Option<&redis::Client>,
+    shutdown: &ShutdownController,
+    on_before_commit: FHook,
+) -> Result<()>
+where
+    FHook: FnOnce() -> FHookFut,
+    FHookFut: Future<Output = ()>,
+{
+    if shutdown.is_requested() {
+        info!("shutdown requested before poll_scheduled; skipping scheduled scan");
+        return Ok(());
+    }
+
     // Always expire past-TTL Path B scheduled rows, even when nothing is ready to promote.
     let _ = client
         .execute(
@@ -991,6 +1255,11 @@ async fn poll_scheduled(client: &mut Client, api_addr: &str, redis_client: Optio
             &[],
         )
         .await;
+
+    if shutdown.is_requested() {
+        info!("shutdown requested after scheduled TTL expiration; skipping promotion tx");
+        return Ok(());
+    }
 
     let has_v2_cols: bool = client
         .query_one(
@@ -1003,6 +1272,7 @@ async fn poll_scheduled(client: &mut Client, api_addr: &str, redis_client: Optio
 
     // Hold row locks inside a real PostgreSQL transaction across rate checks and promotion.
     let mut deferred_notifications: Vec<(String, &'static str, Option<String>)> = Vec::new();
+    let mut promoted_in_tx: usize = 0;
     {
         let tx = client.transaction().await.context("begin scheduled promotion tx")?;
         let select_sql = if has_v2_cols {
@@ -1023,6 +1293,17 @@ async fn poll_scheduled(client: &mut Client, api_addr: &str, redis_client: Optio
         info!("processing {} scheduled", rows.len());
 
         for row in rows {
+            if shutdown.is_requested() {
+                info!(
+                    promoted_in_tx = promoted_in_tx,
+                    "shutdown requested during poll_scheduled; rolling back uncommitted promotion batch"
+                );
+                tx.rollback()
+                    .await
+                    .context("rollback scheduled promotion tx on shutdown")?;
+                return Ok(());
+            }
+
             let id: String = row.get(0);
             let delivery_id: String = row.get(1);
             let mailbox_id: String = row.get(2);
@@ -1127,6 +1408,7 @@ async fn poll_scheduled(client: &mut Client, api_addr: &str, redis_client: Optio
                     info!("scheduled {} already promoted to outbound_queue (idempotent)", delivery_id);
                 }
                 Ok(_) => {
+                    promoted_in_tx += 1;
                     info!("promoted scheduled {} to outbound_queue (seq {})", delivery_id, outbox_seq);
                 }
                 Err(e) => {
@@ -1147,10 +1429,26 @@ async fn poll_scheduled(client: &mut Client, api_addr: &str, redis_client: Optio
             }
         }
 
+        on_before_commit().await;
+        if shutdown.is_requested() {
+            info!(
+                promoted_in_tx = promoted_in_tx,
+                "shutdown requested before scheduled promotion commit; rolling back uncommitted batch"
+            );
+            tx.rollback()
+                .await
+                .context("rollback scheduled promotion tx before commit")?;
+            return Ok(());
+        }
+
         tx.commit().await.context("commit scheduled promotion tx")?;
     }
 
     for (delivery_id, status, err_msg) in deferred_notifications {
+        if shutdown.is_requested() {
+            info!("shutdown requested before scheduled notification callback; deferring remaining notifications");
+            break;
+        }
         notify_scheduled_complete(api_addr, &delivery_id, status, err_msg.as_deref()).await;
     }
     Ok(())
@@ -2574,6 +2872,118 @@ pub async fn release_for_rate_limit(
     }
 }
 
+/// Safely and idempotently releases an unstarted claimed lease (`smtp_phase = 'claimed'`)
+/// back to `pending` during graceful shutdown without consuming an attempt.
+pub async fn release_unstarted_claim_leased(
+    client: &mut Client,
+    queue_id: Uuid,
+    lease_token: Uuid,
+) -> Result<LeaseFenceResult<()>> {
+    let updated = client
+        .execute(
+            "UPDATE outbound_queue \
+             SET status = 'pending', \
+                 lease_token = NULL, \
+                 lease_owner = NULL, \
+                 claimed_at = NULL, \
+                 lease_expires_at = NULL, \
+                 smtp_phase = NULL \
+             WHERE id = $1 \
+               AND lease_token = $2 \
+               AND status = 'processing' \
+               AND COALESCE(smtp_phase, 'claimed') = 'claimed'",
+            &[&queue_id, &lease_token],
+        )
+        .await
+        .context("release unstarted claimed lease on shutdown")?;
+    if updated == 1 {
+        Ok(LeaseFenceResult::Applied(()))
+    } else {
+        Ok(LeaseFenceResult::StaleLease)
+    }
+}
+
+/// Safely and idempotently releases a pre-terminator SMTP attempt (`claimed`, `pre_data`, or
+/// `data_streaming`) back to `pending` after closing the socket cleanly without sending the
+/// DATA terminator during bounded shutdown. Never modifies `terminator_in_flight` or
+/// `accepted_by_mta` rows.
+pub async fn release_pre_terminator_on_shutdown_leased(
+    client: &mut Client,
+    queue_id: Uuid,
+    lease_token: Uuid,
+    phase: SmtpPhase,
+) -> Result<LeaseFenceResult<()>> {
+    if matches!(phase, SmtpPhase::TerminatorInFlight | SmtpPhase::AcceptedByMta) {
+        return Ok(LeaseFenceResult::StaleLease);
+    }
+    let reason = match phase {
+        SmtpPhase::Claimed => "worker_shutdown_before_smtp",
+        SmtpPhase::PreData => "worker_shutdown_pre_data",
+        SmtpPhase::DataStreaming => "worker_shutdown_before_terminator",
+        SmtpPhase::TerminatorInFlight | SmtpPhase::AcceptedByMta => {
+            return Ok(LeaseFenceResult::StaleLease);
+        }
+    };
+    let updated = client
+        .execute(
+            "UPDATE outbound_queue \
+             SET status = 'pending', \
+                 lease_token = NULL, \
+                 lease_owner = NULL, \
+                 claimed_at = NULL, \
+                 lease_expires_at = NULL, \
+                 smtp_phase = NULL, \
+                 last_attempt_at = now(), \
+                 next_attempt_at = now() + interval '5 seconds', \
+                 last_error = $3 \
+             WHERE id = $1 \
+               AND lease_token = $2 \
+               AND status = 'processing' \
+               AND COALESCE(smtp_phase, 'claimed') IN ('claimed', 'pre_data', 'data_streaming')",
+            &[&queue_id, &lease_token, &reason],
+        )
+        .await
+        .context("release pre-terminator lease on shutdown")?;
+    if updated == 1 {
+        Ok(LeaseFenceResult::Applied(()))
+    } else {
+        Ok(LeaseFenceResult::StaleLease)
+    }
+}
+
+async fn release_unstarted_batch_items(
+    client: &mut Client,
+    items: &[ClaimedOutboundItem],
+    lease_owner: &str,
+) -> usize {
+    let mut released = 0usize;
+    for item in items {
+        match release_unstarted_claim_leased(client, item.id, item.lease_token).await {
+            Ok(LeaseFenceResult::Applied(())) => {
+                released += 1;
+            }
+            Ok(LeaseFenceResult::StaleLease | LeaseFenceResult::AlreadySettled) => {
+                warn!(
+                    queue_id = %item.id,
+                    delivery_id = %item.delivery_id,
+                    lease_owner = lease_owner,
+                    "unstarted shutdown release skipped: lease already released or progressed"
+                );
+            }
+            Err(e) => {
+                warn!(
+                    queue_id = %item.id,
+                    delivery_id = %item.delivery_id,
+                    lease_owner = lease_owner,
+                    "failed releasing unstarted claimed row during shutdown: {}",
+                    e
+                );
+            }
+        }
+    }
+    released
+}
+
 /// Lease-fenced, idempotent transition to `delivered` (`smtp_phase = 'accepted_by_mta'`)
 /// + single `delivery_log` entry after positive `2xx` final SMTP response.
 #[allow(clippy::too_many_arguments)]
@@ -2969,6 +3379,7 @@ pub async fn check_and_reconcile_durable_acceptance(
     }
 }
 
+#[allow(dead_code)]
 #[allow(clippy::too_many_arguments)]
 async fn process_claimed_outbound_item(
     client: &mut Client,
@@ -2980,7 +3391,44 @@ async fn process_claimed_outbound_item(
     config: &LeaseConfig,
     item: ClaimedOutboundItem,
 ) -> Result<()> {
+    let shutdown = ShutdownController::global_view(config.shutdown_timeout);
+    process_claimed_outbound_item_with_shutdown(
+        client,
+        sk,
+        dkim_dek,
+        postfix_addr,
+        api_addr,
+        redis_client,
+        config,
+        item,
+        &shutdown,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn process_claimed_outbound_item_with_shutdown(
+    client: &mut Client,
+    sk: &[u8; 32],
+    dkim_dek: &[u8; 32],
+    postfix_addr: &str,
+    api_addr: &str,
+    redis_client: Option<&redis::Client>,
+    config: &LeaseConfig,
+    item: ClaimedOutboundItem,
+    shutdown: &ShutdownController,
+) -> Result<()> {
     let delivery_id_str = item.delivery_id.to_string();
+
+    if shutdown.is_requested() {
+        let _ = release_unstarted_claim_leased(client, item.id, item.lease_token).await?;
+        info!(
+            queue_id = %item.id,
+            delivery_id = %delivery_id_str,
+            "shutdown active before processing claimed row; released unstarted lease to pending"
+        );
+        return Ok(());
+    }
 
     if item.outbox_seq.is_none() || item.enc_ver.is_none() || item.aad_ver.is_none() {
         warn!(
@@ -3333,16 +3781,19 @@ async fn process_claimed_outbound_item(
 
             loop {
                 tokio::select! {
-                    res = &mut fetch_fut => break res,
+                    res = &mut fetch_fut => break Some(res),
+                    _ = shutdown.wait() => {
+                        break None;
+                    }
                     _ = renew_ticker.tick() => {
                         match renew_lease(shared_client, item.id, item.lease_token, config.lease_ttl).await {
                             Ok(true) => {
                                 debug!("renewed active lease during attachment fetch for {}", delivery_id_str);
                             }
                             Ok(false) => {
-                                break Err(AttachmentFetchError::LeaseLost(
+                                break Some(Err(AttachmentFetchError::LeaseLost(
                                     "lease lost during attachment fetch/decryption".to_string(),
-                                ));
+                                )));
                             }
                             Err(e) => {
                                 warn!("lease renewal failed during attachment fetch {}: {}", delivery_id_str, e);
@@ -3351,6 +3802,15 @@ async fn process_claimed_outbound_item(
                     }
                 }
             }
+        };
+        let Some(fetch_res) = fetch_res else {
+            info!(
+                queue_id = %item.id,
+                delivery_id = %delivery_id_str,
+                "shutdown requested during attachment fetch; releasing unstarted claim to pending"
+            );
+            let _ = release_unstarted_claim_leased(client, item.id, item.lease_token).await?;
+            return Ok(());
         };
         let (decrypted_atts, fetched_metrics) = match fetch_res {
             Ok(res) => res,
@@ -3578,10 +4038,30 @@ async fn process_claimed_outbound_item(
         return Ok(());
     }
 
-    // Run phase-aware SMTP send with concurrent heartbeat renewal; drop shared borrow before committing.
-    let smtp_outcome = {
+    if shutdown.is_requested() {
+        let _ = release_unstarted_claim_leased(client, item.id, item.lease_token).await?;
+        info!(
+            queue_id = %item.id,
+            delivery_id = %delivery_id_str,
+            "shutdown requested before SMTP connection; released unstarted claim to pending"
+        );
+        return Ok(());
+    }
+
+    enum SmtpWaitOutcome {
+        Completed(SmtpDeliveryOutcome),
+        LeaseLostBeforeTerminator,
+        ShutdownDeadlineExpired,
+    }
+
+    let current_phase_code = AtomicU8::new(0); // 0=Claimed, 1=PreData, 2=DataStreaming, 3=TerminatorInFlight
+    let terminator_in_flight_flag = AtomicBool::new(false);
+    let shutdown_aborted_pre_terminator = AtomicBool::new(false);
+
+    // Run phase-aware SMTP send with concurrent heartbeat renewal and bounded shutdown handling;
+    // drop shared borrow before persisting DB disposition.
+    let wait_outcome = {
         let shared_client: &Client = &*client;
-        let terminator_in_flight_flag = AtomicBool::new(false);
         let mut renew_ticker = interval(config.renew_interval);
         renew_ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         renew_ticker.tick().await;
@@ -3592,18 +4072,36 @@ async fn process_claimed_outbound_item(
             &final_message,
             Some(config.smtp_timeout),
             || async {
-                mark_smtp_phase(shared_client, item.id, item.lease_token, SmtpPhase::PreData).await
+                if shutdown.is_requested() {
+                    shutdown_aborted_pre_terminator.store(true, Ordering::SeqCst);
+                    return Ok(false);
+                }
+                let fenced =
+                    mark_smtp_phase(shared_client, item.id, item.lease_token, SmtpPhase::PreData)
+                        .await?;
+                if fenced {
+                    current_phase_code.store(1, Ordering::SeqCst);
+                }
+                Ok(fenced)
             },
             || async {
-                mark_smtp_phase(
+                let fenced = mark_smtp_phase(
                     shared_client,
                     item.id,
                     item.lease_token,
                     SmtpPhase::DataStreaming,
                 )
-                .await
+                .await?;
+                if fenced {
+                    current_phase_code.store(2, Ordering::SeqCst);
+                }
+                Ok(fenced)
             },
             || async {
+                if shutdown.is_requested() {
+                    shutdown_aborted_pre_terminator.store(true, Ordering::SeqCst);
+                    return Ok(false);
+                }
                 let fenced = mark_smtp_phase(
                     shared_client,
                     item.id,
@@ -3612,6 +4110,7 @@ async fn process_claimed_outbound_item(
                 )
                 .await?;
                 if fenced {
+                    current_phase_code.store(3, Ordering::SeqCst);
                     terminator_in_flight_flag.store(true, Ordering::SeqCst);
                 }
                 Ok(fenced)
@@ -3619,9 +4118,40 @@ async fn process_claimed_outbound_item(
         );
         tokio::pin!(smtp_fut);
 
+        let mut shutdown_seen = shutdown.is_requested();
+        let initial_deadline = if shutdown_seen {
+            let rem = shutdown.remaining_budget().unwrap_or(config.shutdown_timeout);
+            tokio::time::Instant::now() + rem
+        } else {
+            tokio::time::Instant::now() + Duration::from_secs(86_400)
+        };
+        let deadline_sleep = sleep_until(initial_deadline);
+        tokio::pin!(deadline_sleep);
+
         loop {
             tokio::select! {
-                res = &mut smtp_fut => break Some(res?),
+                res = &mut smtp_fut => break SmtpWaitOutcome::Completed(res?),
+                _ = shutdown.wait(), if !shutdown_seen => {
+                    shutdown_seen = true;
+                    let rem = shutdown.remaining_budget().unwrap_or(config.shutdown_timeout);
+                    deadline_sleep.as_mut().reset(tokio::time::Instant::now() + rem);
+                    info!(
+                        queue_id = %item.id,
+                        delivery_id = %delivery_id_str,
+                        remaining_ms = rem.as_millis() as u64,
+                        terminator_in_flight = terminator_in_flight_flag.load(Ordering::SeqCst),
+                        "shutdown requested while SMTP delivery active; enforcing bounded completion deadline"
+                    );
+                }
+                _ = &mut deadline_sleep, if shutdown_seen => {
+                    warn!(
+                        queue_id = %item.id,
+                        delivery_id = %delivery_id_str,
+                        terminator_in_flight = terminator_in_flight_flag.load(Ordering::SeqCst),
+                        "shutdown grace deadline reached while SMTP future active; aborting wait"
+                    );
+                    break SmtpWaitOutcome::ShutdownDeadlineExpired;
+                }
                 _ = renew_ticker.tick() => {
                     match renew_lease(shared_client, item.id, item.lease_token, config.lease_ttl).await {
                         Ok(true) => {
@@ -3630,7 +4160,7 @@ async fn process_claimed_outbound_item(
                         Ok(false) => {
                             if !terminator_in_flight_flag.load(Ordering::SeqCst) {
                                 warn!("lease lost before terminator transmission for {}, closing SMTP connection cleanly", delivery_id_str);
-                                break None;
+                                break SmtpWaitOutcome::LeaseLostBeforeTerminator;
                             }
                         }
                         Err(e) => {
@@ -3642,8 +4172,51 @@ async fn process_claimed_outbound_item(
         }
     };
 
-    let Some(smtp_outcome) = smtp_outcome else {
-        return Ok(());
+    let current_phase = match current_phase_code.load(Ordering::SeqCst) {
+        1 => SmtpPhase::PreData,
+        2 => SmtpPhase::DataStreaming,
+        3 => SmtpPhase::TerminatorInFlight,
+        _ => SmtpPhase::Claimed,
+    };
+
+    let smtp_outcome = match wait_outcome {
+        SmtpWaitOutcome::Completed(out) => out,
+        SmtpWaitOutcome::LeaseLostBeforeTerminator => return Ok(()),
+        SmtpWaitOutcome::ShutdownDeadlineExpired => {
+            if terminator_in_flight_flag.load(Ordering::SeqCst) {
+                warn!(
+                    queue_id = %item.id,
+                    delivery_id = %delivery_id_str,
+                    "shutdown deadline expired with terminator_in_flight; marking outcome_unknown to prevent duplicate send"
+                );
+                let _ = record_outcome_unknown_leased(
+                    client,
+                    item.id,
+                    item.lease_token,
+                    item.delivery_id,
+                    item.mailbox_id,
+                    item.domain_id,
+                    &item.recipient,
+                    "shutdown deadline expired while awaiting post-terminator SMTP reply",
+                )
+                .await?;
+            } else {
+                info!(
+                    queue_id = %item.id,
+                    delivery_id = %delivery_id_str,
+                    smtp_phase = current_phase.as_str(),
+                    "shutdown deadline expired before DATA terminator; socket closed cleanly and releasing claim to pending"
+                );
+                let _ = release_pre_terminator_on_shutdown_leased(
+                    client,
+                    item.id,
+                    item.lease_token,
+                    current_phase,
+                )
+                .await?;
+            }
+            return Ok(());
+        }
     };
 
     match smtp_outcome {
@@ -3720,16 +4293,41 @@ async fn process_claimed_outbound_item(
             }
         }
         SmtpDeliveryOutcome::StaleLeaseAbortedBeforeData => {
-            warn!(
-                "aborted SMTP attempt before DATA for delivery {} due to stale lease",
-                delivery_id_str
-            );
+            if shutdown_aborted_pre_terminator.load(Ordering::SeqCst) {
+                info!(
+                    queue_id = %item.id,
+                    delivery_id = %delivery_id_str,
+                    "aborted SMTP attempt before MAIL FROM due to shutdown; releasing claim to pending"
+                );
+                let _ = release_unstarted_claim_leased(client, item.id, item.lease_token).await?;
+            } else {
+                warn!(
+                    "aborted SMTP attempt before DATA for delivery {} due to stale lease",
+                    delivery_id_str
+                );
+            }
         }
         SmtpDeliveryOutcome::StaleLeaseAbortedInDataStreaming => {
-            warn!(
-                "aborted SMTP DATA streaming before terminator for delivery {} by closing socket due to stale lease",
-                delivery_id_str
-            );
+            if shutdown_aborted_pre_terminator.load(Ordering::SeqCst) {
+                info!(
+                    queue_id = %item.id,
+                    delivery_id = %delivery_id_str,
+                    smtp_phase = current_phase.as_str(),
+                    "aborted SMTP DATA before terminator due to shutdown; closing socket cleanly and releasing to pending"
+                );
+                let _ = release_pre_terminator_on_shutdown_leased(
+                    client,
+                    item.id,
+                    item.lease_token,
+                    current_phase,
+                )
+                .await?;
+            } else {
+                warn!(
+                    "aborted SMTP DATA streaming before terminator for delivery {} by closing socket due to stale lease",
+                    delivery_id_str
+                );
+            }
         }
         SmtpDeliveryOutcome::FailedBeforeData(err) => {
             if err.is_temporary() {
@@ -3850,13 +4448,48 @@ pub async fn poll_once_with_config(
     redis_client: Option<&redis::Client>,
     config: &LeaseConfig,
 ) -> Result<()> {
-    if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+    let shutdown = ShutdownController::global_view(config.shutdown_timeout);
+    poll_once_with_shutdown(
+        client,
+        sk,
+        dkim_dek,
+        postfix_addr,
+        api_addr,
+        redis_client,
+        config,
+        &shutdown,
+    )
+    .await
+}
+
+/// Runs one leased worker poll pass honoring `shutdown` before reaping, before claiming,
+/// immediately after claiming, and between batch items so unstarted claims are safely released.
+#[allow(clippy::too_many_arguments)]
+pub async fn poll_once_with_shutdown(
+    client: &mut Client,
+    sk: &[u8; 32],
+    dkim_dek: &[u8; 32],
+    postfix_addr: &str,
+    api_addr: &str,
+    redis_client: Option<&redis::Client>,
+    config: &LeaseConfig,
+    shutdown: &ShutdownController,
+) -> Result<()> {
+    if shutdown.is_requested() {
+        info!(
+            lease_owner = %config.lease_owner,
+            "shutdown requested before reap_stale_and_expired; skipping poll pass"
+        );
         return Ok(());
     }
 
     let _ = reap_stale_and_expired(client, api_addr).await?;
 
-    if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+    if shutdown.is_requested() {
+        info!(
+            lease_owner = %config.lease_owner,
+            "shutdown requested before claim_outbound_batch; skipping new batch claim"
+        );
         return Ok(());
     }
 
@@ -3864,11 +4497,47 @@ pub async fn poll_once_with_config(
     if items.is_empty() {
         return Ok(());
     }
+
+    if shutdown.is_requested() {
+        let released = release_unstarted_batch_items(client, &items, &config.lease_owner).await;
+        info!(
+            batch_total = items.len(),
+            released = released,
+            lease_owner = %config.lease_owner,
+            "shutdown observed immediately after claim_outbound_batch; released entire claimed batch cleanly"
+        );
+        return Ok(());
+    }
+
     info!("claimed {} outbound (owner={})", items.len(), config.lease_owner);
 
-    for item in items {
-        process_claimed_outbound_item(client, sk, dkim_dek, postfix_addr, api_addr, redis_client, config, item)
-            .await?;
+    for (idx, item) in items.iter().enumerate() {
+        if shutdown.is_requested() {
+            let remaining = &items[idx..];
+            let released =
+                release_unstarted_batch_items(client, remaining, &config.lease_owner).await;
+            info!(
+                batch_total = items.len(),
+                processed = idx,
+                released = released,
+                remaining = remaining.len(),
+                lease_owner = %config.lease_owner,
+                "shutdown requested mid-batch; released remaining unstarted claims"
+            );
+            break;
+        }
+        process_claimed_outbound_item_with_shutdown(
+            client,
+            sk,
+            dkim_dek,
+            postfix_addr,
+            api_addr,
+            redis_client,
+            config,
+            item.clone(),
+            shutdown,
+        )
+        .await?;
     }
     let _ = redis_client;
     Ok(())
@@ -4019,7 +4688,22 @@ async fn notify_scheduled_complete(api_addr: &str, delivery_id: &str, status: &s
     .await;
 }
 
+#[allow(dead_code)]
 async fn reconcile_delivered_scheduled(client: &Client, api_addr: &str) {
+    let shutdown = ShutdownController::global_view(Duration::from_secs(25));
+    reconcile_delivered_scheduled_with_shutdown(client, api_addr, &shutdown).await;
+}
+
+async fn reconcile_delivered_scheduled_with_shutdown(
+    client: &Client,
+    api_addr: &str,
+    shutdown: &ShutdownController,
+) {
+    if shutdown.is_requested() {
+        info!("shutdown requested before scheduled reconciliation pass; skipping");
+        return;
+    }
+
     let rows = match client
         .query(
             "SELECT sm.delivery_id::text, oq.status FROM scheduled_messages sm JOIN outbound_queue oq ON oq.delivery_id = sm.delivery_id WHERE sm.status = 'pending' AND oq.status IN ('delivered', 'bounced', 'expired') LIMIT 50",
@@ -4037,6 +4721,10 @@ async fn reconcile_delivered_scheduled(client: &Client, api_addr: &str) {
     info!("scheduled reconciliation pass: checked (found {} pending completed rows)", rows.len());
     if !rows.is_empty() {
         for row in rows {
+            if shutdown.is_requested() {
+                info!("shutdown requested during scheduled reconciliation pass; stopping remaining notifications");
+                break;
+            }
             let delivery_id: String = row.get(0);
             let oq_status: String = row.get(1);
             let (status, err_msg) = match oq_status.as_str() {
@@ -6886,6 +7574,177 @@ mod tests {
             let cfg = LeaseConfig::from_env();
             assert_eq!(cfg.shutdown_timeout, Duration::from_secs(25));
         }
+    }
+
+    #[tokio::test]
+    async fn test_c69710_a_idle_shutdown_interrupts_5s_sleep_immediately() {
+        let shutdown = ShutdownController::new_isolated(Duration::from_secs(25));
+        let cycles = Arc::new(AtomicUsize::new(0));
+        let cycles_ref = cycles.clone();
+        let trigger_handle = {
+            let shutdown = shutdown.clone();
+            tokio::spawn(async move {
+                sleep(Duration::from_millis(60)).await;
+                let first = shutdown.trigger(ShutdownSignalKind::Sigterm);
+                assert!(first, "first shutdown trigger must transition cleanly");
+            })
+        };
+
+        let started = Instant::now();
+        run_outbound_worker_loop_with_cycle(
+            Duration::from_secs(5),
+            Duration::from_secs(300),
+            &shutdown,
+            |_| {
+                let c = cycles_ref.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                }
+            },
+        )
+        .await;
+        let elapsed = started.elapsed();
+        trigger_handle.await.unwrap();
+
+        assert_eq!(cycles.load(Ordering::SeqCst), 1);
+        assert!(
+            elapsed < Duration::from_millis(1200),
+            "idle shutdown took {:?}, must interrupt 5s polling sleep immediately",
+            elapsed
+        );
+    }
+
+    #[tokio::test]
+    async fn test_c69710_g_duplicate_shutdown_signals_are_idempotent() {
+        let shutdown = ShutdownController::new_isolated(Duration::from_millis(400));
+        assert!(!shutdown.is_requested());
+        assert!(shutdown.deadline().is_none());
+
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let s = shutdown.clone();
+            handles.push(tokio::spawn(async move {
+                let sig = if i % 2 == 0 {
+                    ShutdownSignalKind::Sigterm
+                } else {
+                    ShutdownSignalKind::Sigint
+                };
+                s.trigger(sig)
+            }));
+        }
+
+        let mut first_count = 0usize;
+        for h in handles {
+            if h.await.unwrap() {
+                first_count += 1;
+            }
+        }
+        assert_eq!(first_count, 1, "exactly one trigger may perform initial transition");
+        assert_eq!(shutdown.trigger_count(), 8);
+        assert!(shutdown.is_requested());
+
+        let initial_deadline = shutdown.deadline().expect("deadline set on first trigger");
+        sleep(Duration::from_millis(120)).await;
+        assert!(!shutdown.trigger(ShutdownSignalKind::Sigterm));
+        assert_eq!(shutdown.trigger_count(), 9);
+        assert_eq!(
+            shutdown.deadline().unwrap(),
+            initial_deadline,
+            "duplicate signals must never push out original shutdown deadline"
+        );
+    }
+
+    #[tokio::test]
+    async fn sigterm_child_harness() {
+        if env::var("BYOS_RUN_SIGTERM_HARNESS").as_deref() != Ok("1") {
+            return;
+        }
+        use std::io::Write;
+        let cfg = LeaseConfig::from_env();
+        let shutdown = ShutdownController::for_process(cfg.shutdown_timeout);
+        let listener = spawn_shutdown_signal_listener(shutdown.clone());
+        {
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "BYOS_HARNESS_READY").unwrap();
+            out.flush().unwrap();
+        }
+        run_outbound_worker_loop_with_cycle(
+            Duration::from_secs(5),
+            Duration::from_secs(300),
+            &shutdown,
+            |_| async {},
+        )
+        .await;
+        listener.abort();
+        {
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "BYOS_HARNESS_EXITED_CLEANLY").unwrap();
+            out.flush().unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_c69710_i_unix_sigterm_subprocess_graceful_exit() {
+        use std::io::{BufRead, BufReader, Read};
+        use std::process::{Command, Stdio};
+
+        let exe = env::current_exe().expect("current_exe");
+        let mut child = Command::new(exe)
+            .arg("--exact")
+            .arg("tests::sigterm_child_harness")
+            .arg("--nocapture")
+            .env("BYOS_RUN_SIGTERM_HARNESS", "1")
+            .env("SHUTDOWN_TIMEOUT_SECS", "2")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn sigterm child harness");
+
+        let pid = child.id();
+        let stdout = child.stdout.take().expect("child stdout");
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let mut saw_ready = false;
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            if line.trim() == "BYOS_HARNESS_READY" {
+                saw_ready = true;
+                break;
+            }
+            line.clear();
+        }
+        assert!(saw_ready, "child harness must report readiness after installing SIGTERM listener");
+
+        std::thread::sleep(Duration::from_millis(80));
+        let sent_at = Instant::now();
+        let kill_status = Command::new("sh")
+            .arg("-c")
+            .arg(format!("kill -TERM {}", pid))
+            .status()
+            .expect("invoke sh kill -TERM");
+        assert!(kill_status.success(), "kill -TERM must succeed");
+
+        let mut remaining_stdout = String::new();
+        let _ = reader.read_to_string(&mut remaining_stdout);
+        let status = child.wait().expect("wait child exit");
+        let elapsed = sent_at.elapsed();
+
+        assert!(
+            status.success(),
+            "child harness must exit 0 on SIGTERM (got {:?}), stdout={}",
+            status.code(),
+            remaining_stdout
+        );
+        assert!(
+            remaining_stdout.contains("BYOS_HARNESS_EXITED_CLEANLY"),
+            "missing clean exit marker: {}",
+            remaining_stdout
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "SIGTERM exit took {:?}, must finish well under 5s poll sleep and 30s Docker grace",
+            elapsed
+        );
     }
 }
 
@@ -9883,6 +10742,911 @@ mod pg_tests {
             )
             .await;
         assert!(check_violation.is_err(), "database check constraint must prevent manual_retry_count > max_manual_retries");
+
+        api_h.abort();
+        fx.cleanup().await;
+    }
+
+    #[derive(Clone, Default)]
+    struct ControllableMockSmtpBehavior {
+        hang_before_ehlo: bool,
+        hang_after_354: bool,
+        delay_after_dot: Duration,
+        reply_code_after_dot: u16,
+        on_terminator_notify: Option<Arc<tokio::sync::Notify>>,
+    }
+
+    #[derive(Default)]
+    struct ControllableMockSmtpStats {
+        connections: usize,
+        saw_354_count: usize,
+        saw_terminator_count: usize,
+        payloads: Vec<String>,
+    }
+
+    fn spawn_controllable_mock_smtp(
+        expected: usize,
+        behavior: ControllableMockSmtpBehavior,
+    ) -> (
+        String,
+        Arc<std::sync::Mutex<ControllableMockSmtpStats>>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let stats = Arc::new(std::sync::Mutex::new(ControllableMockSmtpStats::default()));
+        let stats_clone = stats.clone();
+
+        let handle = std::thread::spawn(move || {
+            for _ in 0..expected {
+                let Ok((stream, _)) = listener.accept() else {
+                    break;
+                };
+                stats_clone.lock().unwrap().connections += 1;
+                let s = stats_clone.clone();
+                let b = behavior.clone();
+                std::thread::spawn(move || {
+                    let mut writer = stream.try_clone().unwrap();
+                    let mut reader = BufReader::new(stream);
+                    let _ = writer.write_all(b"220 mock-ctrl ESMTP\r\n");
+                    let _ = writer.flush();
+                    if b.hang_before_ehlo {
+                        std::thread::sleep(Duration::from_secs(6));
+                        return;
+                    }
+                    let mut in_data = false;
+                    let mut data_buf = String::new();
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        match reader.read_line(&mut line) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {}
+                        }
+                        if in_data {
+                            if line == ".\r\n" || line == ".\n" {
+                                in_data = false;
+                                {
+                                    let mut g = s.lock().unwrap();
+                                    g.saw_terminator_count += 1;
+                                    g.payloads.push(data_buf.clone());
+                                }
+                                if let Some(ref notify) = b.on_terminator_notify {
+                                    notify.notify_one();
+                                }
+                                data_buf.clear();
+                                if !b.delay_after_dot.is_zero() {
+                                    std::thread::sleep(b.delay_after_dot);
+                                }
+                                let code = if b.reply_code_after_dot == 0 {
+                                    250
+                                } else {
+                                    b.reply_code_after_dot
+                                };
+                                let reply = if (200..=299).contains(&code) {
+                                    format!("{} 2.0.0 OK\r\n", code)
+                                } else if (400..=499).contains(&code) {
+                                    format!("{} 4.7.1 Temporary local problem\r\n", code)
+                                } else {
+                                    format!("{} 5.7.1 Rejected\r\n", code)
+                                };
+                                let _ = writer.write_all(reply.as_bytes());
+                            } else {
+                                data_buf.push_str(&line);
+                            }
+                            let _ = writer.flush();
+                            continue;
+                        }
+                        let upper = line.trim().to_ascii_uppercase();
+                        if upper.starts_with("EHLO") || upper.starts_with("HELO") {
+                            let _ = writer.write_all(b"250-mock-ctrl\r\n250 8BITMIME\r\n");
+                        } else if upper.starts_with("MAIL FROM:") || upper.starts_with("RCPT TO:") {
+                            let _ = writer.write_all(b"250 2.1.0 OK\r\n");
+                        } else if upper == "DATA" {
+                            s.lock().unwrap().saw_354_count += 1;
+                            in_data = true;
+                            let _ = writer.write_all(b"354 End with <CRLF>.<CRLF>\r\n");
+                            let _ = writer.flush();
+                            if b.hang_after_354 {
+                                std::thread::sleep(Duration::from_secs(6));
+                                break;
+                            }
+                            continue;
+                        } else if upper == "QUIT" {
+                            let _ = writer.write_all(b"221 Bye\r\n");
+                            let _ = writer.flush();
+                            break;
+                        } else {
+                            let _ = writer.write_all(b"250 OK\r\n");
+                        }
+                        let _ = writer.flush();
+                    }
+                });
+            }
+        });
+        (addr, stats, handle)
+    }
+
+    struct EnvVarRestoreGuard {
+        key: &'static str,
+        prev: Option<String>,
+    }
+
+    impl EnvVarRestoreGuard {
+        fn set(key: &'static str, val: &str) -> Self {
+            let prev = env::var(key).ok();
+            env::set_var(key, val);
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for EnvVarRestoreGuard {
+        fn drop(&mut self) {
+            if let Some(ref v) = self.prev {
+                env::set_var(self.key, v);
+            } else {
+                env::remove_var(self.key);
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct SharedLogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for SharedLogBuffer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedLogBuffer {
+        type Writer = SharedLogBuffer;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn test_pg_c69710_b_shutdown_before_claim_leaves_rows_untouched() {
+        let _lock = TEST_DB_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+        let mut fx = TestTenantFixture::setup().await;
+        let (api_addr, _, api_h) = spawn_mock_scheduled_api().await;
+
+        let (q1, _) = fx.enqueue_valid_delivery("before-claim-1@external.com", false, 5, 3600).await;
+        let (q2, _) = fx.enqueue_valid_delivery("before-claim-2@external.com", false, 5, 3600).await;
+        let sched_did = fx.enqueue_scheduled_path_b("before-claim-sched@external.com", 3600).await;
+
+        let shutdown = ShutdownController::new_isolated(Duration::from_secs(5));
+        shutdown.trigger(ShutdownSignalKind::Sigterm);
+
+        let mut worker = fx.worker_client().await;
+        let cfg = test_lease_config("shutdown-b", Duration::from_secs(60), 10);
+
+        poll_scheduled_with_shutdown(&mut worker, &api_addr, None, &shutdown)
+            .await
+            .unwrap();
+        poll_once_with_shutdown(&mut worker, &fx.sk, &fx.dkim_dek, "127.0.0.1:1", &api_addr, None, &cfg, &shutdown)
+            .await
+            .unwrap();
+
+        let sched_status: String = fx
+            .admin
+            .query_one("SELECT status FROM scheduled_messages WHERE delivery_id = $1", &[&sched_did])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(sched_status, "pending");
+
+        let rows = fx
+            .admin
+            .query(
+                "SELECT status, attempts, lease_token, lease_expires_at, smtp_phase FROM outbound_queue WHERE id IN ($1, $2)",
+                &[&q1, &q2],
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row.get::<_, String>(0), "pending");
+            assert_eq!(row.get::<_, i32>(1), 0);
+            assert!(row.get::<_, Option<Uuid>>(2).is_none());
+            assert!(row.get::<_, Option<SystemTime>>(3).is_none());
+            assert!(row.get::<_, Option<String>>(4).is_none());
+        }
+
+        let log_cnt: i64 = fx
+            .admin
+            .query_one("SELECT count(*) FROM delivery_log WHERE mailbox_id = $1", &[&fx.mailbox_id])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(log_cnt, 0);
+
+        api_h.abort();
+        fx.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn test_pg_c69710_c_batch_shutdown_releases_unstarted_claims_idempotently_and_resumes() {
+        let _lock = TEST_DB_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+        let mut fx = TestTenantFixture::setup().await;
+        let (api_addr, _, api_h) = spawn_mock_scheduled_api().await;
+
+        // 1. Direct single-claim release + idempotency verification
+        let (single_qid, _single_did) = fx.enqueue_valid_delivery("single-rel@external.com", false, 5, 3600).await;
+        let mut worker = fx.worker_client().await;
+        let single_cfg = test_lease_config("shutdown-c-single", Duration::from_secs(60), 1);
+        let claimed_one = claim_outbound_batch(&mut worker, &single_cfg).await.unwrap();
+        assert_eq!(claimed_one.len(), 1);
+        assert_eq!(
+            release_unstarted_claim_leased(&mut worker, claimed_one[0].id, claimed_one[0].lease_token)
+                .await
+                .unwrap(),
+            LeaseFenceResult::Applied(())
+        );
+        assert_eq!(
+            release_unstarted_claim_leased(&mut worker, claimed_one[0].id, claimed_one[0].lease_token)
+                .await
+                .unwrap(),
+            LeaseFenceResult::StaleLease,
+            "second release of already-released row must be idempotent StaleLease"
+        );
+        let row = fx
+            .admin
+            .query_one(
+                "SELECT status, attempts, lease_token, lease_owner, claimed_at, lease_expires_at, smtp_phase FROM outbound_queue WHERE id = $1",
+                &[&single_qid],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, String>(0), "pending");
+        assert_eq!(row.get::<_, i32>(1), 0);
+        assert!(row.get::<_, Option<Uuid>>(2).is_none());
+        assert!(row.get::<_, Option<String>>(3).is_none());
+        assert!(row.get::<_, Option<SystemTime>>(4).is_none());
+        assert!(row.get::<_, Option<SystemTime>>(5).is_none());
+        assert!(row.get::<_, Option<String>>(6).is_none());
+
+        // 2. Multi-item batch shutdown after first item enters SMTP; remaining 3 must release cleanly
+        let mut all_ids = vec![single_qid];
+        for i in 0..3 {
+            let (qid, _) = fx
+                .enqueue_valid_delivery(&format!("batch-rel-{}@external.com", i), false, 5, 3600)
+                .await;
+            all_ids.push(qid);
+        }
+
+        let dot_notify = Arc::new(tokio::sync::Notify::new());
+        let (smtp_addr_1, stats_1, smtp_h_1) = spawn_controllable_mock_smtp(
+            1,
+            ControllableMockSmtpBehavior {
+                delay_after_dot: Duration::from_millis(160),
+                reply_code_after_dot: 250,
+                on_terminator_notify: Some(dot_notify.clone()),
+                ..Default::default()
+            },
+        );
+
+        let shutdown = ShutdownController::new_isolated(Duration::from_secs(3));
+        let trigger_h = {
+            let s = shutdown.clone();
+            tokio::spawn(async move {
+                dot_notify.notified().await;
+                s.trigger(ShutdownSignalKind::Sigterm);
+            })
+        };
+
+        let batch_cfg = test_lease_config("shutdown-c-batch", Duration::from_secs(60), 4);
+        poll_once_with_shutdown(
+            &mut worker,
+            &fx.sk,
+            &fx.dkim_dek,
+            &smtp_addr_1,
+            &api_addr,
+            None,
+            &batch_cfg,
+            &shutdown,
+        )
+        .await
+        .unwrap();
+        trigger_h.await.unwrap();
+        smtp_h_1.join().unwrap();
+
+        assert_eq!(
+            stats_1.lock().unwrap().connections,
+            1,
+            "must stop batch before starting items 2..4"
+        );
+
+        let delivered_mid: i64 = fx
+            .admin
+            .query_one("SELECT count(*) FROM outbound_queue WHERE mailbox_id = $1 AND status = 'delivered'", &[&fx.mailbox_id])
+            .await
+            .unwrap()
+            .get(0);
+        let pending_mid: i64 = fx
+            .admin
+            .query_one(
+                "SELECT count(*) FROM outbound_queue WHERE mailbox_id = $1 AND status = 'pending' AND lease_token IS NULL AND smtp_phase IS NULL AND attempts = 0",
+                &[&fx.mailbox_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(delivered_mid, 1);
+        assert_eq!(pending_mid, 3);
+
+        // 3. Restart fresh worker to finish remaining 3 without duplication
+        let (smtp_addr_2, stats_2, smtp_h_2) = spawn_controllable_mock_smtp(
+            3,
+            ControllableMockSmtpBehavior {
+                reply_code_after_dot: 250,
+                ..Default::default()
+            },
+        );
+        let fresh_shutdown = ShutdownController::new_isolated(Duration::from_secs(3));
+        poll_once_with_shutdown(
+            &mut worker,
+            &fx.sk,
+            &fx.dkim_dek,
+            &smtp_addr_2,
+            &api_addr,
+            None,
+            &batch_cfg,
+            &fresh_shutdown,
+        )
+        .await
+        .unwrap();
+        smtp_h_2.join().unwrap();
+        assert_eq!(stats_2.lock().unwrap().connections, 3);
+
+        let total_delivered: i64 = fx
+            .admin
+            .query_one("SELECT count(*) FROM outbound_queue WHERE id = ANY($1) AND status = 'delivered'", &[&all_ids])
+            .await
+            .unwrap()
+            .get(0);
+        let log_delivered: i64 = fx
+            .admin
+            .query_one("SELECT count(*) FROM delivery_log WHERE mailbox_id = $1 AND status = 'delivered'", &[&fx.mailbox_id])
+            .await
+            .unwrap()
+            .get(0);
+        let res_consumed: i64 = fx
+            .admin
+            .query_one("SELECT count(*) FROM outbound_reservations WHERE mailbox_id = $1 AND status = 'consumed'", &[&fx.mailbox_id])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(total_delivered, 4);
+        assert_eq!(log_delivered, 4);
+        assert_eq!(res_consumed, 4);
+
+        api_h.abort();
+        fx.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn test_pg_c69710_d1_d2_pre_terminator_smtp_hang_aborts_cleanly_within_deadline() {
+        let _lock = TEST_DB_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+        let mut fx = TestTenantFixture::setup().await;
+        let (api_addr, _, api_h) = spawn_mock_scheduled_api().await;
+        let mut worker = fx.worker_client().await;
+
+        // D1: Pre-DATA stall (hang before EHLO)
+        {
+            let (qid, _) = fx.enqueue_valid_delivery("d1-stall@external.com", false, 5, 3600).await;
+            let (smtp_addr, stats, smtp_h) = spawn_controllable_mock_smtp(
+                1,
+                ControllableMockSmtpBehavior {
+                    hang_before_ehlo: true,
+                    ..Default::default()
+                },
+            );
+            let mut cfg = test_lease_config("shutdown-d1", Duration::from_secs(60), 1);
+            cfg.smtp_timeout = Duration::from_secs(10);
+            cfg.shutdown_timeout = Duration::from_millis(200);
+            let shutdown = ShutdownController::new_isolated(cfg.shutdown_timeout);
+            let trig = {
+                let s = shutdown.clone();
+                tokio::spawn(async move {
+                    sleep(Duration::from_millis(50)).await;
+                    s.trigger(ShutdownSignalKind::Sigterm);
+                })
+            };
+
+            let started = Instant::now();
+            poll_once_with_shutdown(&mut worker, &fx.sk, &fx.dkim_dek, &smtp_addr, &api_addr, None, &cfg, &shutdown)
+                .await
+                .unwrap();
+            let elapsed = started.elapsed();
+            trig.await.unwrap();
+
+            assert!(elapsed < Duration::from_secs(2), "D1 took {:?}", elapsed);
+            assert_eq!(stats.lock().unwrap().saw_terminator_count, 0);
+
+            let row = fx
+                .admin
+                .query_one("SELECT status, lease_token, smtp_phase FROM outbound_queue WHERE id = $1", &[&qid])
+                .await
+                .unwrap();
+            assert_eq!(row.get::<_, String>(0), "pending");
+            assert!(row.get::<_, Option<Uuid>>(1).is_none());
+            assert!(row.get::<_, Option<String>>(2).is_none());
+
+            let _ = smtp_h;
+        }
+
+        // Reset mailbox rows for D2
+        fx.admin
+            .execute("DELETE FROM outbound_queue WHERE mailbox_id = $1", &[&fx.mailbox_id])
+            .await
+            .unwrap();
+
+        // D2: Hang after 354 DATA acceptance before terminator
+        {
+            let (qid, _) = fx.enqueue_valid_delivery("d2-data-stall@external.com", false, 5, 3600).await;
+            let (smtp_addr, stats, smtp_h) = spawn_controllable_mock_smtp(
+                1,
+                ControllableMockSmtpBehavior {
+                    hang_after_354: true,
+                    ..Default::default()
+                },
+            );
+            let mut cfg = test_lease_config("shutdown-d2", Duration::from_secs(60), 1);
+            cfg.smtp_timeout = Duration::from_secs(10);
+            cfg.shutdown_timeout = Duration::from_millis(200);
+            let shutdown = ShutdownController::new_isolated(cfg.shutdown_timeout);
+            let trig = {
+                let s = shutdown.clone();
+                tokio::spawn(async move {
+                    sleep(Duration::from_millis(60)).await;
+                    s.trigger(ShutdownSignalKind::Sigterm);
+                })
+            };
+
+            let started = Instant::now();
+            poll_once_with_shutdown(&mut worker, &fx.sk, &fx.dkim_dek, &smtp_addr, &api_addr, None, &cfg, &shutdown)
+                .await
+                .unwrap();
+            let elapsed = started.elapsed();
+            trig.await.unwrap();
+
+            assert!(elapsed < Duration::from_secs(2), "D2 took {:?}", elapsed);
+            let st = stats.lock().unwrap();
+            assert_eq!(st.saw_terminator_count, 0, "DATA terminator must NEVER be transmitted on D2 abort");
+            drop(st);
+
+            let row = fx
+                .admin
+                .query_one("SELECT status, attempts, lease_token, smtp_phase FROM outbound_queue WHERE id = $1", &[&qid])
+                .await
+                .unwrap();
+            assert_eq!(row.get::<_, String>(0), "pending");
+            assert_eq!(row.get::<_, i32>(1), 0);
+            assert!(row.get::<_, Option<Uuid>>(2).is_none());
+            assert!(row.get::<_, Option<String>>(3).is_none());
+
+            let _ = smtp_h;
+        }
+
+        api_h.abort();
+        fx.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn test_pg_c69710_d3_d4_d5_in_flight_terminator_and_rejection_outcomes() {
+        let _lock = TEST_DB_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+        let mut fx = TestTenantFixture::setup().await;
+        let (api_addr, _, api_h) = spawn_mock_scheduled_api().await;
+        let mut worker = fx.worker_client().await;
+
+        // D3: Shutdown during terminator_in_flight, SMTP returns 250 OK within shutdown grace -> delivered
+        {
+            let (qid, did) = fx.enqueue_valid_delivery("d3-ok@external.com", false, 5, 3600).await;
+            let dot_notify = Arc::new(tokio::sync::Notify::new());
+            let (smtp_addr, stats, smtp_h) = spawn_controllable_mock_smtp(
+                1,
+                ControllableMockSmtpBehavior {
+                    delay_after_dot: Duration::from_millis(160),
+                    reply_code_after_dot: 250,
+                    on_terminator_notify: Some(dot_notify.clone()),
+                    ..Default::default()
+                },
+            );
+            let mut cfg = test_lease_config("shutdown-d3", Duration::from_secs(60), 1);
+            cfg.smtp_timeout = Duration::from_secs(5);
+            cfg.shutdown_timeout = Duration::from_secs(2);
+            let shutdown = ShutdownController::new_isolated(cfg.shutdown_timeout);
+            let trig = {
+                let s = shutdown.clone();
+                tokio::spawn(async move {
+                    dot_notify.notified().await;
+                    s.trigger(ShutdownSignalKind::Sigterm);
+                })
+            };
+
+            poll_once_with_shutdown(&mut worker, &fx.sk, &fx.dkim_dek, &smtp_addr, &api_addr, None, &cfg, &shutdown)
+                .await
+                .unwrap();
+            trig.await.unwrap();
+            smtp_h.join().unwrap();
+
+            assert_eq!(stats.lock().unwrap().saw_terminator_count, 1);
+            let status: String = fx
+                .admin
+                .query_one("SELECT status FROM outbound_queue WHERE id = $1", &[&qid])
+                .await
+                .unwrap()
+                .get(0);
+            let log_cnt: i64 = fx
+                .admin
+                .query_one("SELECT count(*) FROM delivery_log WHERE delivery_id = $1 AND status = 'delivered'", &[&did])
+                .await
+                .unwrap()
+                .get(0);
+            assert_eq!(status, "delivered");
+            assert_eq!(log_cnt, 1);
+        }
+
+        // D4: Shutdown during terminator_in_flight exceeds deadline -> outcome_unknown, never resent
+        {
+            let (qid, did) = fx.enqueue_valid_delivery("d4-unknown@external.com", false, 5, 3600).await;
+            let dot_notify = Arc::new(tokio::sync::Notify::new());
+            let (smtp_addr, stats, smtp_h) = spawn_controllable_mock_smtp(
+                1,
+                ControllableMockSmtpBehavior {
+                    delay_after_dot: Duration::from_secs(3),
+                    reply_code_after_dot: 250,
+                    on_terminator_notify: Some(dot_notify.clone()),
+                    ..Default::default()
+                },
+            );
+            let mut cfg = test_lease_config("shutdown-d4", Duration::from_secs(60), 1);
+            cfg.smtp_timeout = Duration::from_secs(10);
+            cfg.shutdown_timeout = Duration::from_millis(200);
+            let shutdown = ShutdownController::new_isolated(cfg.shutdown_timeout);
+            let trig = {
+                let s = shutdown.clone();
+                tokio::spawn(async move {
+                    dot_notify.notified().await;
+                    s.trigger(ShutdownSignalKind::Sigterm);
+                })
+            };
+
+            let started = Instant::now();
+            poll_once_with_shutdown(&mut worker, &fx.sk, &fx.dkim_dek, &smtp_addr, &api_addr, None, &cfg, &shutdown)
+                .await
+                .unwrap();
+            let elapsed = started.elapsed();
+            trig.await.unwrap();
+            assert!(elapsed < Duration::from_secs(2), "D4 took {:?}", elapsed);
+            assert_eq!(stats.lock().unwrap().saw_terminator_count, 1);
+
+            let row = fx
+                .admin
+                .query_one("SELECT status, lease_token, reservation_id FROM outbound_queue WHERE id = $1", &[&qid])
+                .await
+                .unwrap();
+            assert_eq!(row.get::<_, String>(0), "outcome_unknown");
+            assert!(row.get::<_, Option<Uuid>>(1).is_none());
+            let res_id: Uuid = row.get(2);
+
+            let res_status: String = fx
+                .admin
+                .query_one("SELECT status FROM outbound_reservations WHERE reservation_id = $1", &[&res_id])
+                .await
+                .unwrap()
+                .get(0);
+            assert_eq!(res_status, "consumed");
+
+            let log_cnt: i64 = fx
+                .admin
+                .query_one("SELECT count(*) FROM delivery_log WHERE delivery_id = $1 AND status = 'outcome_unknown'", &[&did])
+                .await
+                .unwrap()
+                .get(0);
+            assert_eq!(log_cnt, 1);
+
+            // Subsequent fresh poll must NOT resend an outcome_unknown row automatically
+            let fresh_shutdown = ShutdownController::new_isolated(Duration::from_secs(2));
+            poll_once_with_shutdown(&mut worker, &fx.sk, &fx.dkim_dek, "127.0.0.1:1", &api_addr, None, &cfg, &fresh_shutdown)
+                .await
+                .unwrap();
+
+            let _ = smtp_h;
+        }
+
+        // D5: Temporary 451 after terminator within shutdown deadline -> preserves retry state, not masked
+        {
+            let (qid, did) = fx.enqueue_valid_delivery("d5-451@external.com", false, 5, 3600).await;
+            let dot_notify = Arc::new(tokio::sync::Notify::new());
+            let (smtp_addr, _, smtp_h) = spawn_controllable_mock_smtp(
+                1,
+                ControllableMockSmtpBehavior {
+                    delay_after_dot: Duration::from_millis(120),
+                    reply_code_after_dot: 451,
+                    on_terminator_notify: Some(dot_notify.clone()),
+                    ..Default::default()
+                },
+            );
+            let mut cfg = test_lease_config("shutdown-d5", Duration::from_secs(60), 1);
+            cfg.smtp_timeout = Duration::from_secs(5);
+            cfg.shutdown_timeout = Duration::from_secs(2);
+            let shutdown = ShutdownController::new_isolated(cfg.shutdown_timeout);
+            let trig = {
+                let s = shutdown.clone();
+                tokio::spawn(async move {
+                    dot_notify.notified().await;
+                    s.trigger(ShutdownSignalKind::Sigterm);
+                })
+            };
+
+            poll_once_with_shutdown(&mut worker, &fx.sk, &fx.dkim_dek, &smtp_addr, &api_addr, None, &cfg, &shutdown)
+                .await
+                .unwrap();
+            trig.await.unwrap();
+            smtp_h.join().unwrap();
+
+            let row = fx
+                .admin
+                .query_one("SELECT status, attempts, last_smtp_code FROM outbound_queue WHERE id = $1", &[&qid])
+                .await
+                .unwrap();
+            assert_eq!(row.get::<_, String>(0), "pending");
+            assert_eq!(row.get::<_, i32>(1), 1);
+            assert_eq!(row.get::<_, Option<i32>>(2), Some(451));
+
+            let retry_logs: i64 = fx
+                .admin
+                .query_one("SELECT count(*) FROM delivery_log WHERE delivery_id = $1 AND status = 'retry'", &[&did])
+                .await
+                .unwrap()
+                .get(0);
+            assert_eq!(retry_logs, 1);
+        }
+
+        api_h.abort();
+        fx.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn test_pg_c69710_e_attachment_fetch_shutdown_aborts_before_smtp() {
+        let _lock = TEST_DB_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+        let _env_guard = EnvVarRestoreGuard::set("INTERNAL_API_KEY", "test-internal-key-c69710-e");
+        let mut fx = TestTenantFixture::setup().await;
+
+        let (qid, _) = fx.enqueue_valid_delivery("e-attach@external.com", false, 5, 3600).await;
+        fx.admin
+            .execute("UPDATE outbound_queue SET attachment_count = 1 WHERE id = $1", &[&qid])
+            .await
+            .unwrap();
+
+        // Stalled internal API socket that holds connection open without replying
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stalled_api_addr = listener.local_addr().unwrap().to_string();
+        let api_h = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((sock, _)) = listener.accept().await {
+                held.push(sock);
+            }
+        });
+
+        let (smtp_addr, smtp_stats, _smtp_h) = spawn_controllable_mock_smtp(1, ControllableMockSmtpBehavior::default());
+
+        let mut worker = fx.worker_client().await;
+        let cfg = test_lease_config("shutdown-e", Duration::from_secs(60), 1);
+        let shutdown = ShutdownController::new_isolated(Duration::from_secs(2));
+        let trig = {
+            let s = shutdown.clone();
+            tokio::spawn(async move {
+                sleep(Duration::from_millis(80)).await;
+                s.trigger(ShutdownSignalKind::Sigterm);
+            })
+        };
+
+        let started = Instant::now();
+        poll_once_with_shutdown(&mut worker, &fx.sk, &fx.dkim_dek, &smtp_addr, &stalled_api_addr, None, &cfg, &shutdown)
+            .await
+            .unwrap();
+        let elapsed = started.elapsed();
+        trig.await.unwrap();
+
+        assert!(elapsed < Duration::from_secs(2), "attachment fetch shutdown took {:?}", elapsed);
+        assert_eq!(smtp_stats.lock().unwrap().connections, 0, "SMTP must not open when attachment fetch aborted on shutdown");
+
+        let row = fx
+            .admin
+            .query_one("SELECT status, attempts, lease_token, smtp_phase FROM outbound_queue WHERE id = $1", &[&qid])
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, String>(0), "pending");
+        assert_eq!(row.get::<_, i32>(1), 0);
+        assert!(row.get::<_, Option<Uuid>>(2).is_none());
+        assert!(row.get::<_, Option<String>>(3).is_none());
+
+        api_h.abort();
+        fx.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn test_pg_c69710_f_poll_scheduled_tx_rolls_back_atomically_on_shutdown() {
+        let _lock = TEST_DB_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+        let mut fx = TestTenantFixture::setup().await;
+        let (api_addr, _, api_h) = spawn_mock_scheduled_api().await;
+
+        let did1 = fx.enqueue_scheduled_path_b("sched-rb-1@external.com", 3600).await;
+        let did2 = fx.enqueue_scheduled_path_b("sched-rb-2@external.com", 3600).await;
+
+        let mut worker = fx.worker_client().await;
+        let shutdown = ShutdownController::new_isolated(Duration::from_secs(2));
+
+        // Trigger shutdown after promotions execute inside SQL tx but strictly before commit -> rollback
+        poll_scheduled_with_shutdown_and_hook(&mut worker, &api_addr, None, &shutdown, || {
+            let s = shutdown.clone();
+            async move {
+                s.trigger(ShutdownSignalKind::Sigterm);
+            }
+        })
+        .await
+        .unwrap();
+
+        let oq_cnt: i64 = fx
+            .admin
+            .query_one("SELECT count(*) FROM outbound_queue WHERE mailbox_id = $1", &[&fx.mailbox_id])
+            .await
+            .unwrap()
+            .get(0);
+        let sched_pending: i64 = fx
+            .admin
+            .query_one(
+                "SELECT count(*) FROM scheduled_messages WHERE delivery_id IN ($1, $2) AND status = 'pending'",
+                &[&did1, &did2],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(oq_cnt, 0, "rolled-back scheduled promotion tx must leave zero rows in outbound_queue");
+        assert_eq!(sched_pending, 2, "scheduled rows must stay pending for retry after rollback");
+
+        // Fresh poll_scheduled promotes both rows cleanly once
+        let fresh_shutdown = ShutdownController::new_isolated(Duration::from_secs(2));
+        poll_scheduled_with_shutdown(&mut worker, &api_addr, None, &fresh_shutdown)
+            .await
+            .unwrap();
+        let oq_promoted: i64 = fx
+            .admin
+            .query_one("SELECT count(*) FROM outbound_queue WHERE mailbox_id = $1 AND status = 'pending'", &[&fx.mailbox_id])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(oq_promoted, 2);
+
+        api_h.abort();
+        fx.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn test_pg_c69710_h_large_batch_no_pii_or_reservation_drift() {
+        use tracing::instrument::WithSubscriber;
+
+        let _lock = TEST_DB_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+        let mut fx = TestTenantFixture::setup().await;
+        let (api_addr, _, api_h) = spawn_mock_scheduled_api().await;
+
+        let secret_recipient = "pii-secret-recipient@example.test";
+        let total = 12usize;
+        let mut qids = Vec::with_capacity(total);
+        for _ in 0..total {
+            let (qid, _) = fx.enqueue_valid_delivery(secret_recipient, false, 5, 3600).await;
+            qids.push(qid);
+        }
+
+        let dot_notify = Arc::new(tokio::sync::Notify::new());
+        let (smtp_addr_1, stats_1, smtp_h_1) = spawn_controllable_mock_smtp(
+            1,
+            ControllableMockSmtpBehavior {
+                delay_after_dot: Duration::from_millis(150),
+                reply_code_after_dot: 250,
+                on_terminator_notify: Some(dot_notify.clone()),
+                ..Default::default()
+            },
+        );
+
+        let log_bytes = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(SharedLogBuffer(log_bytes.clone()))
+            .with_ansi(false)
+            .finish();
+        let dispatch = tracing::Dispatch::new(subscriber);
+
+        let mut worker = fx.worker_client().await;
+        let cfg = test_lease_config("shutdown-h-batch", Duration::from_secs(60), 6);
+        let shutdown = ShutdownController::new_isolated(Duration::from_secs(3));
+        let trig = {
+            let s = shutdown.clone();
+            tokio::spawn(async move {
+                dot_notify.notified().await;
+                s.trigger(ShutdownSignalKind::Sigterm);
+            })
+        };
+
+        poll_once_with_shutdown(
+            &mut worker,
+            &fx.sk,
+            &fx.dkim_dek,
+            &smtp_addr_1,
+            &api_addr,
+            None,
+            &cfg,
+            &shutdown,
+        )
+        .with_subscriber(dispatch)
+        .await
+        .unwrap();
+        trig.await.unwrap();
+        smtp_h_1.join().unwrap();
+
+        assert_eq!(stats_1.lock().unwrap().connections, 1);
+
+        let logs = String::from_utf8_lossy(&log_bytes.lock().unwrap()).into_owned();
+        let shutdown_lines: Vec<&str> = logs
+            .lines()
+            .filter(|l| l.contains("shutdown") || l.contains("unstarted") || l.contains("released"))
+            .collect();
+        assert!(!shutdown_lines.is_empty(), "expected structured shutdown log lines, got: {}", logs);
+        for line in shutdown_lines {
+            assert!(!line.contains(secret_recipient), "PII recipient leaked into shutdown log: {}", line);
+            assert!(!line.contains("byos_dev_password"), "DB secret leaked into shutdown log: {}", line);
+            assert!(!line.contains("lease_token="), "lease_token secret leaked into shutdown log: {}", line);
+        }
+
+        // Resume fresh worker to drain remaining 11 items across 2 batches of 6
+        let (smtp_addr_2, stats_2, smtp_h_2) = spawn_controllable_mock_smtp(
+            11,
+            ControllableMockSmtpBehavior {
+                reply_code_after_dot: 250,
+                ..Default::default()
+            },
+        );
+        let fresh = ShutdownController::new_isolated(Duration::from_secs(3));
+        poll_once_with_shutdown(&mut worker, &fx.sk, &fx.dkim_dek, &smtp_addr_2, &api_addr, None, &cfg, &fresh)
+            .await
+            .unwrap();
+        poll_once_with_shutdown(&mut worker, &fx.sk, &fx.dkim_dek, &smtp_addr_2, &api_addr, None, &cfg, &fresh)
+            .await
+            .unwrap();
+        smtp_h_2.join().unwrap();
+        assert_eq!(stats_2.lock().unwrap().connections, 11);
+
+        let delivered_cnt: i64 = fx
+            .admin
+            .query_one("SELECT count(*) FROM outbound_queue WHERE id = ANY($1) AND status = 'delivered'", &[&qids])
+            .await
+            .unwrap()
+            .get(0);
+        let log_cnt: i64 = fx
+            .admin
+            .query_one("SELECT count(*) FROM delivery_log WHERE mailbox_id = $1 AND status = 'delivered'", &[&fx.mailbox_id])
+            .await
+            .unwrap()
+            .get(0);
+        let res_cnt: i64 = fx
+            .admin
+            .query_one("SELECT count(*) FROM outbound_reservations WHERE mailbox_id = $1 AND status = 'consumed'", &[&fx.mailbox_id])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(delivered_cnt, 12);
+        assert_eq!(log_cnt, 12);
+        assert_eq!(res_cnt, 12);
 
         api_h.abort();
         fx.cleanup().await;

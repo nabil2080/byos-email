@@ -82,6 +82,7 @@ services:
   postfix:
     image: boky/postfix:latest
     container_name: byos-postfix
+    profiles: ["mail"]
     environment:
       POSTFIX_RELAYHOST: "${POSTFIX_RELAYHOST:-[mailpit]:1025}"
       ALLOWED_SENDER_DOMAINS: byos.local
@@ -111,6 +112,7 @@ services:
   rspamd:
     image: rspamd/rspamd:latest
     container_name: byos-rspamd
+    profiles: ["mail"]
     expose:
       - "11333"
       - "11334"
@@ -168,6 +170,8 @@ services:
       STORAGE_HEALTH_INTERVAL: "${STORAGE_HEALTH_INTERVAL:-300}"
       STORAGE_WORKER_INTERNAL_KEY_FILE: /run/secrets/storage_worker_internal_key
       CRYPTO_WORKER_INTERNAL_KEY_FILE: /run/secrets/crypto_worker_internal_key
+      STORAGE_CAPABILITY_REQUIRED: "true"
+      STORAGE_CAPABILITY_SIGNING_KEY_FILE: /run/secrets/api_storage_cap_sk
       INTERNAL_API_KEY_FILE: /run/secrets/internal_api_key
       OTP_DELIVERY_MODE: "${OTP_DELIVERY_MODE:-mock}"
       OTP_DEV_ALLOWED_EMAILS: "${OTP_DEV_ALLOWED_EMAILS:-abdullahrawha30@gmail.com}"
@@ -192,6 +196,7 @@ services:
       - outbound_delivery_pk
       - storage_worker_internal_key
       - crypto_worker_internal_key
+      - api_storage_cap_sk
       - internal_api_key
       - api_database_url
     depends_on:
@@ -224,11 +229,14 @@ services:
       STORAGE_WORKER_URL: "http://storage-worker:8083"
       STORAGE_WORKER_INTERNAL_KEY_FILE: /run/secrets/storage_worker_internal_key
       CRYPTO_WORKER_INTERNAL_KEY_FILE: /run/secrets/crypto_worker_internal_key
+      STORAGE_CAPABILITY_REQUIRED: "true"
+      STORAGE_CAPABILITY_SIGNING_KEY_FILE: /run/secrets/mail_router_storage_cap_sk
       MAIL_ROUTER_INTERNAL_KEY_FILE: /run/secrets/mail_router_internal_key
       REDIS_ADDR: "redis:6379"
     secrets:
       - storage_worker_internal_key
       - crypto_worker_internal_key
+      - mail_router_storage_cap_sk
       - mail_router_internal_key
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8082/health | grep -q healthy"]
@@ -269,9 +277,12 @@ services:
       STORAGE_WORKER_PORT: "8083"
       STORAGE_DEK_FILE: /run/secrets/storage_dek
       STORAGE_WORKER_INTERNAL_KEY_FILE: /run/secrets/storage_worker_internal_key
+      STORAGE_CAPABILITY_REQUIRED: "true"
+      STORAGE_CAPABILITY_PUBLIC_KEYS_FILE: /run/secrets/storage_capability_public_keys
     secrets:
       - storage_dek
       - storage_worker_internal_key
+      - storage_capability_public_keys
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8083/health | grep -q healthy"]
       interval: 5s
@@ -320,6 +331,7 @@ services:
   inbound-bridge:
     build: ../services/inbound-bridge
     container_name: byos-inbound-bridge
+    profiles: ["mail"]
     ports:
       # Port 25 bound on all interfaces: inbound-bridge IS the SMTP MX listener.
       # For a local-only profile, change to "127.0.0.1:2225:25" to avoid conflicts.
@@ -358,6 +370,7 @@ services:
       context: ..
       dockerfile: services/outbound-worker/Dockerfile.rust
     container_name: byos-outbound-worker
+    profiles: ["mail"]
     expose:
       - "8086"
     stop_signal: SIGTERM
@@ -399,6 +412,7 @@ services:
   mailpit:
     image: axllent/mailpit:latest
     container_name: byos-mailpit
+    profiles: ["mail"]
     networks:
       - byos-net
       - default
@@ -513,6 +527,12 @@ secrets:
     file: ./secrets/ses_smtp_credentials.txt
   api_database_url:
     file: ./secrets/api_database_url.txt
+  api_storage_cap_sk:
+    file: ./secrets/api_storage_cap_sk.b64
+  mail_router_storage_cap_sk:
+    file: ./secrets/mail_router_storage_cap_sk.b64
+  storage_capability_public_keys:
+    file: ./secrets/storage_capability_public_keys.json
 
 volumes:
   postgres-data:

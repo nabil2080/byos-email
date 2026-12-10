@@ -9,7 +9,10 @@ This script performs a clean startup of the local development environment:
 3. Launches the four frontend applications and Admin API
 
 .PARAMETER DockerOnly
-When specified, builds and starts all backend and frontend services inside Docker containers.
+When specified, builds and starts all core backend and frontend services inside Docker containers (mail-processing services remain disabled unless -WithMail is also passed).
+
+.PARAMETER WithMail
+Explicit opt-in switch to enable optional mail-processing services (Compose profile "mail": inbound-bridge, outbound-worker, postfix, mailpit, rspamd). Disabled by default.
 
 .PARAMETER NoTunnel
 When specified, skips launching the public Cloudflare tunnel.
@@ -20,9 +23,69 @@ Port to expose via the public Cloudflare tunnel (default: 3001 for Webmail & Cal
 
 param(
     [switch]$DockerOnly,
+    [switch]$WithMail,
     [switch]$NoTunnel,
     [int]$TunnelPort = 3001
 )
+
+function Get-ByosComposeStartupCommand {
+    param(
+        [switch]$DockerOnlyMode,
+        [switch]$IncludeMailProfile
+    )
+
+    $profileFlag = if ($IncludeMailProfile) { "--profile mail " } else { "" }
+    if ($DockerOnlyMode) {
+        return "docker compose -f infra/docker-compose.yml ${profileFlag}up -d 2>nul"
+    }
+
+    $coreServices = @(
+        "postgres",
+        "redis",
+        "minio",
+        "api",
+        "mail-router",
+        "storage-worker",
+        "crypto-worker",
+        "minio-init"
+    )
+    $mailServices = @(
+        "outbound-worker",
+        "inbound-bridge",
+        "postfix",
+        "rspamd",
+        "mailpit"
+    )
+    $services = if ($IncludeMailProfile) { $coreServices + $mailServices } else { $coreServices }
+    return "docker compose -f infra/docker-compose.yml ${profileFlag}up -d $($services -join ' ') 2>nul"
+}
+
+function Invoke-WithScopedComposeProfiles {
+    param(
+        [switch]$IncludeMailProfile,
+        [scriptblock]$Action
+    )
+
+    $hadComposeProfiles = Test-Path Env:COMPOSE_PROFILES
+    $origComposeProfiles = if ($hadComposeProfiles) { $env:COMPOSE_PROFILES } else { $null }
+    try {
+        if (-not $IncludeMailProfile -and $hadComposeProfiles) {
+            $filtered = @($origComposeProfiles -split '[,\s]+' | Where-Object { $_ -and ($_ -ne 'mail') })
+            if ($filtered.Count -gt 0) {
+                $env:COMPOSE_PROFILES = ($filtered -join ',')
+            } else {
+                Remove-Item Env:COMPOSE_PROFILES -ErrorAction SilentlyContinue
+            }
+        }
+        & $Action
+    } finally {
+        if ($hadComposeProfiles) {
+            $env:COMPOSE_PROFILES = $origComposeProfiles
+        } else {
+            Remove-Item Env:COMPOSE_PROFILES -ErrorAction SilentlyContinue
+        }
+    }
+}
 
 $ErrorActionPreference = "Stop"
 
@@ -119,32 +182,42 @@ if (-not $dockerReady) {
 
 if ($dockerReady) {
     cd "$PSScriptRoot"
-    if ($DockerOnly) {
-        Write-Host "   Starting ALL services (backend + 4 frontend apps + admin-api) via Docker Compose..." -ForegroundColor DarkGray
-        cmd.exe /c "docker compose -f infra/docker-compose.yml up -d 2>nul"
-        Write-Host "   Waiting for services to be ready..." -ForegroundColor DarkGray
-        Start-Sleep -Seconds 6
+    if ($WithMail) {
+        Write-Host "   [WARNING] -WithMail specified: activating Compose profile 'mail' (inbound SMTP port 25 and outbound queue processing may become active)." -ForegroundColor Yellow
     } else {
-        Write-Host "   Ensuring Docker frontend containers are stopped (dev mode uses host Vite/Node)..." -ForegroundColor DarkGray
-        cmd.exe /c "docker compose -f infra/docker-compose.yml stop webmail control-plane public-site support-crm admin-api 2>nul"
-        Write-Host "   Starting backend services (Docker)..." -ForegroundColor DarkGray
-        cmd.exe /c "docker compose -f infra/docker-compose.yml up -d postgres redis minio api mail-router storage-worker crypto-worker outbound-worker inbound-bridge postfix rspamd minio-init mailpit 2>nul"
-        Write-Host "   Waiting for API health check (http://127.0.0.1:18080/health)..." -ForegroundColor DarkGray
-        $apiReady = $false
-        for ($i = 0; $i -lt 30; $i++) {
-            try {
-                $health = Invoke-RestMethod -Uri "http://127.0.0.1:18080/health" -TimeoutSec 2 -ErrorAction Stop
-                if ($health.status -eq "ok") {
-                    $apiReady = $true
-                    break
-                }
-            } catch {}
-            Start-Sleep -Seconds 1
-        }
-        if ($apiReady) {
-            Write-Host "   Backend API is online and healthy!" -ForegroundColor Green
+        Write-Host "   [SAFE MODE] Core-only startup (mail-processing profile 'mail' disabled)." -ForegroundColor DarkGray
+    }
+
+    $composeCmd = Get-ByosComposeStartupCommand -DockerOnlyMode:$DockerOnly -IncludeMailProfile:$WithMail
+
+    Invoke-WithScopedComposeProfiles -IncludeMailProfile:$WithMail -Action {
+        if ($DockerOnly) {
+            Write-Host "   Starting core services (and mail profile if -WithMail) via Docker Compose..." -ForegroundColor DarkGray
+            cmd.exe /c $composeCmd
+            Write-Host "   Waiting for services to be ready..." -ForegroundColor DarkGray
+            Start-Sleep -Seconds 6
         } else {
-            Write-Host "   [!] Backend API is not responding on port 18080 yet. Check 'docker compose logs api'." -ForegroundColor Yellow
+            Write-Host "   Ensuring Docker frontend containers are stopped (dev mode uses host Vite/Node)..." -ForegroundColor DarkGray
+            cmd.exe /c "docker compose -f infra/docker-compose.yml stop webmail control-plane public-site support-crm admin-api 2>nul"
+            Write-Host "   Starting backend services (Docker)..." -ForegroundColor DarkGray
+            cmd.exe /c $composeCmd
+            Write-Host "   Waiting for API health check (http://127.0.0.1:18080/health)..." -ForegroundColor DarkGray
+            $apiReady = $false
+            for ($i = 0; $i -lt 30; $i++) {
+                try {
+                    $health = Invoke-RestMethod -Uri "http://127.0.0.1:18080/health" -TimeoutSec 2 -ErrorAction Stop
+                    if ($health.status -eq "ok") {
+                        $apiReady = $true
+                        break
+                    }
+                } catch {}
+                Start-Sleep -Seconds 1
+            }
+            if ($apiReady) {
+                Write-Host "   Backend API is online and healthy!" -ForegroundColor Green
+            } else {
+                Write-Host "   [!] Backend API is not responding on port 18080 yet. Check 'docker compose logs api'." -ForegroundColor Yellow
+            }
         }
     }
 } else {
@@ -163,7 +236,9 @@ if ($DockerOnly) {
     Write-Host "Webmail:       http://127.0.0.1:3001" -ForegroundColor Cyan
     Write-Host "Support CRM:   http://127.0.0.1:3003" -ForegroundColor Cyan
     Write-Host "Admin API:     http://127.0.0.1:8087" -ForegroundColor Cyan
-    Write-Host "Mailpit:       http://127.0.0.1:8025" -ForegroundColor Cyan
+    if ($WithMail) {
+        Write-Host "Mailpit:       http://127.0.0.1:8025" -ForegroundColor Cyan
+    }
     return
 }
 
@@ -292,7 +367,9 @@ Write-Host "Control Panel: http://127.0.0.1:3000  (Network: http://${localIp}:30
 Write-Host "Webmail:       http://127.0.0.1:3001  (Network: http://${localIp}:3001)" -ForegroundColor Cyan
 Write-Host "Support CRM:   http://127.0.0.1:3003  (Network: http://${localIp}:3003)" -ForegroundColor Cyan
 Write-Host "Admin API:     http://127.0.0.1:8087" -ForegroundColor Cyan
-Write-Host "Mailpit:       http://127.0.0.1:8025" -ForegroundColor Cyan
+if ($WithMail) {
+    Write-Host "Mailpit:       http://127.0.0.1:8025" -ForegroundColor Cyan
+}
 Write-Host ""
 Write-Host "Demo Credentials (Webmail / Control Panel):" -ForegroundColor Magenta
 Write-Host "  Email:    alice@byos.local (or bob@byos.local)"
