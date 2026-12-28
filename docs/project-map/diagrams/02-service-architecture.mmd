@@ -1,0 +1,65 @@
+flowchart LR
+  subgraph Browser[Local browser clients]
+    WM[Webmail]
+    CP[Control Panel]
+    PS[Public site]
+    CRM[Support CRM]
+  end
+
+  subgraph LocalTools[Local CLI & recovery tools]
+    Bridge["byos-bridge (IMAP 1143 / SMTP 1025 — overlaps Mailpit)"]
+    Export["byos-export (raw copy + SHA-256; --mnemonic unimplemented)"]
+    Backup[byos-backup]
+  end
+
+  subgraph App[Application services]
+    API["Customer API (incl. CalDAV, feed-proxy, tracking, import, aliases)"]
+    Admin[Admin API]
+    Router["Mail router (core HTTP)"]
+    Inbound[Inbound bridge]
+    Crypto[Crypto worker]
+    Storage[Storage worker]
+    Outbound["Outbound worker (Rust; legacy Go dir retained)"]
+    Migrate[One-shot migration service]
+  end
+
+  subgraph Data[Persistent and operational services]
+    PG[(PostgreSQL)]
+    Redis[(Redis)]
+    MinIO[(MinIO)]
+    Providers[(Configured storage providers)]
+  end
+
+  subgraph Mail[Optional Compose mail profile]
+    Postfix[Postfix / configured relay]
+    Rspamd[Rspamd]
+    Mailpit["Mailpit dev sink (SMTP 1025)"]
+  end
+
+  WM --> API
+  CP --> API
+  PS -. configured API/account links .-> API
+  CRM --> Admin
+  Bridge --> API
+  API --> PG
+  API --> Redis
+  API --> Crypto
+  API --> Storage
+  Admin --> PG
+  Router --> PG
+  Router --> Redis
+  Router --> Crypto
+  Router --> Storage
+  Storage --> PG
+  Storage --> MinIO
+  Storage --> Providers
+  Inbound --> Rspamd
+  Inbound --> Router
+  Outbound --> PG
+  Outbound --> Redis
+  Outbound --> Crypto
+  Outbound --> Postfix
+  Postfix -. default local relay target .-> Mailpit
+  Migrate --> PG
+  Backup --> PG
+  Export -. local raw storage .-> Providers

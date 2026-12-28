@@ -13,6 +13,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -74,7 +75,9 @@ func testWorker(t *testing.T) *StorageWorker {
 	if err != nil {
 		t.Fatalf("mock storage: %v", err)
 	}
-	return &StorageWorker{defaultStorage: mock, defaultBucket: "test-bucket", dbURL: ""}
+	worker := &StorageWorker{}
+	configureTestStorageRouting(t, worker, mock, "test-bucket")
+	return worker
 }
 
 func doStore(t *testing.T, w *StorageWorker, mailboxID, objectKey string, data []byte, key string) *httptest.ResponseRecorder {
@@ -219,29 +222,26 @@ func TestUnreachableMinIOFailsWithoutTmpFallback(t *testing.T) {
 		t.Fatalf("unexpected error creating S3Storage struct: %v", err)
 	}
 
-	w := &StorageWorker{
-		defaultStorage: unreachableS3,
-		defaultBucket:  "byos-mailbox",
-		dbURL:          "",
-	}
+	w := &StorageWorker{}
+	configureTestStorageRouting(t, w, unreachableS3, "byos-mailbox")
 
 	const objectKey = "mailboxes/test-mailbox/unreachable-test.enc"
 	payload := []byte("confidential-email-bytes-do-not-leak")
 
 	rec := doStoreOctetStream(t, w, objectKey, payload, "test-internal-key", "test-mailbox", "application/octet-stream")
 
-	// Must fail loudly with HTTP 500
+	// Must fail with a sanitized provider error.
 	if rec.Code == http.StatusOK {
 		t.Fatalf("expected storage call to fail when MinIO is unreachable, but got 200 OK")
 	}
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("expected status 500 InternalServerError, got %d", rec.Code)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("expected status 502 BadGateway, got %d", rec.Code)
 	}
 
 	// Must contain failure error message
 	body := rec.Body.String()
-	if !strings.Contains(body, "Failed to store object") {
-		t.Fatalf("expected 'Failed to store object' in error body, got: %s", body)
+	if !strings.Contains(body, "Storage provider operation failed") {
+		t.Fatalf("expected sanitized provider failure response, got: %s", body)
 	}
 
 	// Assert that no fallback file was created in /tmp/byos-drive-mock or temp directory
@@ -255,12 +255,10 @@ func TestNilStorageBackendFailsWithoutFallback(t *testing.T) {
 	t.Setenv("STORAGE_WORKER_INTERNAL_KEY", "test-internal-key")
 	t.Setenv("STORAGE_CAPABILITY_PUBLIC_KEYS", testCapPublicKeysJSON())
 
-	// When default storage is nil (e.g., initial S3 connection failed)
-	w := &StorageWorker{
-		defaultStorage: nil,
-		defaultBucket:  "byos-mailbox",
-		dbURL:          "",
-	}
+	// A routing database failure must fail closed even when no platform backend exists.
+	w := &StorageWorker{routeLookup: func(context.Context, string) (mailboxStorageRoute, error) {
+		return mailboxStorageRoute{}, errors.New("test database unavailable")
+	}}
 
 	const objectKey = "mailboxes/test-mailbox/nil-backend-test.enc"
 	payload := []byte("some-data")
@@ -270,8 +268,8 @@ func TestNilStorageBackendFailsWithoutFallback(t *testing.T) {
 	if rec.Code == http.StatusOK {
 		t.Fatalf("expected store to fail with nil storage backend, got 200 OK")
 	}
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("expected status 500 InternalServerError, got %d", rec.Code)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected status 503 ServiceUnavailable, got %d", rec.Code)
 	}
 }
 

@@ -26,11 +26,9 @@ func newC697TestWorker(t *testing.T) (*StorageWorker, *MockDriveStorage) {
 	if err != nil {
 		t.Fatalf("NewMockDriveStorage: %v", err)
 	}
-	return &StorageWorker{
-		defaultStorage: mock,
-		defaultBucket:  "trusted-server-bucket",
-		dbURL:          "postgres://127.0.0.1:1/nonexistent?sslmode=disable",
-	}, mock
+	worker := &StorageWorker{}
+	configureTestStorageRouting(t, worker, mock, "trusted-server-bucket")
+	return worker, mock
 }
 
 func TestC697_MailboxPrefixAndBucketOverrideRejectedAcrossAllHandlers(t *testing.T) {
@@ -329,11 +327,8 @@ func TestC697_ValidTwoUsersCrossMailboxRejectionBeforeStorageAdapter(t *testing.
 	}
 
 	spy := &spyStorage{inner: mock}
-	w := &StorageWorker{
-		defaultStorage: spy,
-		defaultBucket:  "trusted-bucket",
-		dbURL:          "postgres://127.0.0.1:1/nonexistent?sslmode=disable",
-	}
+	w := &StorageWorker{}
+	configureTestStorageRouting(t, w, spy, "trusted-bucket")
 
 	// Authenticated internal caller operating as userAMailbox attempts to touch userBMailbox's key/prefix:
 	// rejection MUST occur before any Storage adapter operation (spy.calls == 0).
@@ -408,11 +403,8 @@ func TestC697_1_MailboxCapabilityAuthorizationMatrix(t *testing.T) {
 	}
 
 	spy := &spyStorage{inner: mock}
-	w := &StorageWorker{
-		defaultStorage: spy,
-		defaultBucket:  "trusted-bucket",
-		dbURL:          "postgres://127.0.0.1:1/nonexistent?sslmode=disable",
-	}
+	w := &StorageWorker{}
+	configureTestStorageRouting(t, w, spy, "trusted-bucket")
 
 	var seq atomic.Int64
 	signClaims := func(priv ed25519.PrivateKey, claims StorageCapabilityClaims) string {
@@ -595,11 +587,8 @@ func TestC697_2_ConcurrentReplayRestartAndSystemMigrateScope(t *testing.T) {
 	}
 
 	spy := &spyStorage{inner: mock}
-	w := &StorageWorker{
-		defaultStorage: spy,
-		defaultBucket:  "trusted-bucket",
-		dbURL:          "postgres://127.0.0.1:1/nonexistent?sslmode=disable",
-	}
+	w := &StorageWorker{}
+	configureTestStorageRouting(t, w, spy, "trusted-bucket")
 
 	signClaims := func(priv ed25519.PrivateKey, claims StorageCapabilityClaims) string {
 		pb, _ := json.Marshal(claims)

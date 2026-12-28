@@ -1,0 +1,7 @@
+﻿{
+  "name": "byos-project-explorer",
+  "private": true,
+  "type": "module",
+  "description": "Local static visual documentation explorer for BYOS",
+  "dependencies": { "mermaid": "13.0.0" }
+}

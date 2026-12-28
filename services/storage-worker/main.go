@@ -28,7 +28,12 @@ import (
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
-var ErrStorageDisconnected = errors.New("storage_disconnected")
+var (
+	ErrStorageDisconnected  = errors.New("storage_disconnected")
+	ErrStorageNotConfigured = errors.New("storage_not_configured")
+	ErrStorageRouting       = errors.New("storage_routing_unavailable")
+	ErrStorageAssignment    = errors.New("storage_assignment_invalid")
+)
 
 // Internal caller authentication (SEC-001/SEC-002/SEC-003).
 // The storage-worker listener is internal-only (docker `expose`, no published
@@ -620,42 +625,27 @@ func storageFromConfig(provider string, config map[string]interface{}) (Storage,
 			}
 		}
 		if endpoint == "" {
-			endpoint = os.Getenv("MINIO_ENDPOINT")
-			if endpoint == "" {
-				endpoint = "minio:9000"
-			}
+			return nil, errors.New("storage endpoint required")
 		}
 		if bucket == "" {
-			bucket = os.Getenv("MINIO_BUCKET")
-			if bucket == "" {
-				bucket = "byos-mailbox"
-			}
+			return nil, errors.New("storage bucket required")
 		}
-		if accessKey == "" {
-			accessKey = os.Getenv("MINIO_ACCESS_KEY")
-			if accessKey == "" {
-				accessKey = "byosminio"
-			}
-		}
-		if secretKey == "" {
-			secretKey = os.Getenv("MINIO_SECRET_KEY")
-			if secretKey == "" {
-				secretKey = "byosminio_dev_password"
-			}
+		if accessKey == "" || secretKey == "" {
+			return nil, errors.New("storage credentials required")
 		}
 		return NewS3StorageWithConfig(endpoint, accessKey, secretKey, bucket, region, pathStyle, config)
 	case "google_drive_mock":
 		root, _ := config["root"].(string)
 		if root == "" {
-			root = os.Getenv("BYOS_GOOGLE_DRIVE_MOCK_ROOT")
-			if root == "" {
-				root = "/tmp/byos-drive-mock"
-			}
+			return nil, errors.New("storage root required")
 		}
 		return NewMockDriveStorage(root)
 	case "google_drive":
 		accessToken, _ := config["access_token"].(string)
 		folderID, _ := config["folder_id"].(string)
+		if accessToken == "" || folderID == "" {
+			return nil, errors.New("Google Drive credentials and folder are required")
+		}
 		return NewGoogleDriveStorage(accessToken, folderID)
 	default:
 		return nil, fmt.Errorf("unknown provider %s", provider)
@@ -731,9 +721,23 @@ func decryptWithDEK(b64 string, dek []byte) ([]byte, error) {
 // StorageWorker holds default S3 and DB for dynamic lookup
 
 type StorageWorker struct {
-	defaultStorage Storage
-	defaultBucket  string
-	dbURL          string
+	platformStorage Storage
+	dbURL           string
+	routeLookup     func(context.Context, string) (mailboxStorageRoute, error)
+	storageFactory  func(string, map[string]interface{}) (Storage, error)
+}
+
+type mailboxStorageRoute struct {
+	MailboxOrgID        string
+	MappingStatus       string
+	ConnectionOrgID     string
+	ConnectionMailboxID string
+	ConnectionStatus    string
+	ConnectionActive    bool
+	Provider            string
+	ConfigBytes         []byte
+	Encrypted           bool
+	BucketName          string
 }
 
 type StoreRequest struct {
@@ -782,23 +786,18 @@ func main() {
 	var err error
 	defStorage, err = NewS3Storage(endpoint, accessKey, secretKey, bucket, "", true)
 	if err != nil {
-		log.Printf("Warning: failed to create default S3 storage: %v (will resolve per-request)", err)
+		log.Printf("Warning: platform storage health adapter unavailable")
 		defStorage = nil
 	}
 
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://byos:byos_dev_password@localhost:5432/byos?sslmode=disable"
-	}
-	// In docker, use postgres:5432
-	if strings.Contains(dbURL, "localhost") && os.Getenv("DATABASE_URL") == "" {
-		// Keep as localhost for host testing
+	dbURL, err := loadStorageWorkerDatabaseURL()
+	if err != nil {
+		log.Fatalf("storage-worker database configuration unavailable: %v", err)
 	}
 
 	worker := &StorageWorker{
-		defaultStorage: defStorage,
-		defaultBucket:  bucket,
-		dbURL:          dbURL,
+		platformStorage: defStorage,
+		dbURL:           dbURL,
 	}
 
 	http.HandleFunc("/health", worker.healthHandler)
@@ -829,6 +828,29 @@ func main() {
 		log.Printf("ERROR: STORAGE_WORKER_INTERNAL_KEY(_FILE) not configured; /api/* and /internal/* will refuse requests until it is set")
 	}
 	log.Fatal(http.ListenAndServe(":"+port, nil))
+}
+
+func loadStorageWorkerDatabaseURL() (string, error) {
+	if path := strings.TrimSpace(os.Getenv("DATABASE_URL_FILE")); path != "" {
+		contents, err := os.ReadFile(path)
+		if err != nil {
+			return "", errors.New("database URL secret file is unavailable")
+		}
+		value := strings.TrimSpace(string(contents))
+		if value == "" {
+			return "", errors.New("database URL secret file is empty")
+		}
+		parsedURL, err := url.Parse(value)
+		if err != nil || (parsedURL.Scheme != "postgres" && parsedURL.Scheme != "postgresql") || parsedURL.User == nil || parsedURL.User.Username() == "" || strings.Trim(parsedURL.Path, "/") == "" {
+			return "", errors.New("database URL secret file is invalid")
+		}
+		config, err := pgx.ParseConfig(value)
+		if err != nil || config.User != "storage_worker_login" {
+			return "", errors.New("database URL secret file must identify storage_worker_login and a database")
+		}
+		return value, nil
+	}
+	return "", errors.New("DATABASE_URL_FILE is required")
 }
 
 var validMailboxIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)
@@ -891,109 +913,162 @@ func validateMailboxListPrefix(mailboxID, prefix string) (string, string, error)
 	return id, p, nil
 }
 
+func (w *StorageWorker) lookupMailboxStorageRoute(ctx context.Context, mailboxID string) (mailboxStorageRoute, error) {
+	if w.routeLookup != nil {
+		return w.routeLookup(ctx, mailboxID)
+	}
+	conn, err := pgx.Connect(ctx, w.dbURL)
+	if err != nil {
+		return mailboxStorageRoute{}, err
+	}
+	defer conn.Close(ctx)
+
+	var route mailboxStorageRoute
+	err = conn.QueryRow(ctx, `
+		SELECT m.org_id::text,
+		       ms.status,
+		       COALESCE(sc.org_id::text, ''),
+		       COALESCE(sc.mailbox_id::text, ''),
+		       COALESCE(sc.status, ''),
+		       COALESCE(sc.is_active, false),
+		       COALESCE(sc.provider, sc.provider_type, ''),
+		       COALESCE(sc.config, '{}'::jsonb)::text,
+		       COALESCE(sc.encrypted, false),
+		       COALESCE(sc.bucket_name, '')
+		FROM mailboxes m
+		JOIN mailbox_storage ms ON ms.mailbox_id = m.id
+		LEFT JOIN storage_connections sc ON sc.id = ms.storage_connection_id
+		WHERE m.id = $1`, mailboxID).Scan(
+		&route.MailboxOrgID,
+		&route.MappingStatus,
+		&route.ConnectionOrgID,
+		&route.ConnectionMailboxID,
+		&route.ConnectionStatus,
+		&route.ConnectionActive,
+		&route.Provider,
+		&route.ConfigBytes,
+		&route.Encrypted,
+		&route.BucketName,
+	)
+	return route, err
+}
+
 func (w *StorageWorker) getStorageForMailbox(ctx context.Context, mailboxID string) (Storage, string, error) {
 	cleanMailboxID, err := validateMailboxID(mailboxID)
 	if err != nil {
 		return nil, "", err
 	}
-	// Lookup mailbox_storage -> storage_connections
-	conn, err := pgx.Connect(ctx, w.dbURL)
+	route, err := w.lookupMailboxStorageRoute(ctx, cleanMailboxID)
 	if err != nil {
-		log.Printf("getStorageForMailbox db connect fail, fallback to default: %v", err)
-		if w.defaultStorage == nil {
-			return nil, "", fmt.Errorf("storage db connect failed and default storage unavailable: %w", err)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, "", ErrStorageNotConfigured
 		}
-		return w.defaultStorage, w.defaultBucket, nil
-	}
-	defer conn.Close(ctx)
-	var storageConnID string
-	err = conn.QueryRow(ctx, `SELECT storage_connection_id::text FROM mailbox_storage WHERE mailbox_id=$1`, cleanMailboxID).Scan(&storageConnID)
-	if err != nil {
-		// No mapping, use default
-		if w.defaultStorage == nil {
-			return nil, "", errors.New("default storage backend unavailable")
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			log.Printf("storage route lookup failed reason=request_context")
+		} else {
+			log.Printf("storage route lookup failed reason=database")
 		}
-		return w.defaultStorage, w.defaultBucket, nil
+		return nil, "", ErrStorageRouting
 	}
-	return w.getStorageForConnection(ctx, storageConnID)
-}
-
-func (w *StorageWorker) getStorageForConnection(ctx context.Context, connectionID string) (Storage, string, error) {
-	conn, err := pgx.Connect(ctx, w.dbURL)
-	if err != nil {
-		return w.defaultStorage, w.defaultBucket, err
+	if route.MappingStatus != "active" || route.ConnectionStatus != "active" || !route.ConnectionActive {
+		return nil, "", ErrStorageDisconnected
 	}
-	defer conn.Close(ctx)
-	var provider string
-	var configBytes []byte
-	var encrypted bool
-	var bucketName string
-	var status string
-	// Try new columns first, fallback to legacy
-	err = conn.QueryRow(ctx, `SELECT COALESCE(provider, provider_type), COALESCE(config, '{}'::jsonb)::text, COALESCE(encrypted,false), bucket_name, COALESCE(status,'active') FROM storage_connections WHERE id=$1`, connectionID).Scan(&provider, &configBytes, &encrypted, &bucketName, &status)
-	if err != nil {
-		return w.defaultStorage, w.defaultBucket, err
+	if route.ConnectionOrgID == "" || route.ConnectionOrgID != route.MailboxOrgID || (route.ConnectionMailboxID != "" && route.ConnectionMailboxID != cleanMailboxID) {
+		log.Printf("storage route rejected reason=assignment_mismatch")
+		return nil, "", ErrStorageAssignment
 	}
-	if status == "deleted" || status == "error" {
+	if route.Provider == "" {
 		return nil, "", ErrStorageDisconnected
 	}
 	var config map[string]interface{}
-	if err := json.Unmarshal(configBytes, &config); err != nil {
-		config = map[string]interface{}{}
+	if err := json.Unmarshal(route.ConfigBytes, &config); err != nil {
+		return nil, "", ErrStorageDisconnected
 	}
-	// Explicit tombstone check — treat as disconnected even if status column lags
 	if _, ok := config["tombstone"]; ok {
 		return nil, "", ErrStorageDisconnected
 	}
-	// Storage credentials must always be encrypted at rest — no plaintext mode
-	if encrypted {
-		// config contains {"ciphertext": "base64(nonce+ct)"} that decrypts to original JSON
+	if route.Encrypted {
 		ct, ok := config["ciphertext"].(string)
 		if !ok || ct == "" {
-			return nil, "", fmt.Errorf("storage credentials must be encrypted at rest (missing ciphertext)")
+			return nil, "", ErrStorageDisconnected
 		}
 		dek, err := loadStorageDEK()
 		if err != nil {
-			return nil, "", fmt.Errorf("load DEK: %w", err)
+			return nil, "", ErrStorageDisconnected
 		}
 		plain, err := decryptWithDEK(ct, dek)
 		if err != nil {
-			return nil, "", err
+			return nil, "", ErrStorageDisconnected
 		}
+		defer zeroBytes(plain)
 		var decConfig map[string]interface{}
 		if err := json.Unmarshal(plain, &decConfig); err != nil {
-			return nil, "", err
+			return nil, "", ErrStorageDisconnected
 		}
 		config = decConfig
 	} else {
-		return nil, "", fmt.Errorf("storage credentials must be encrypted at rest (encrypted=false)")
+		return nil, "", ErrStorageDisconnected
 	}
-	// Ensure bucket from config or legacy bucketName
-	if bucketName != "" {
+	if route.BucketName != "" {
 		if _, ok := config["bucket"]; !ok {
-			config["bucket"] = bucketName
+			config["bucket"] = route.BucketName
 		}
 	}
-	storage, err := storageFromConfig(provider, config)
+	factory := w.storageFactory
+	if factory == nil {
+		factory = storageFromConfig
+	}
+	storage, err := factory(route.Provider, config)
 	if err != nil {
-		return nil, "", err
+		return nil, "", ErrStorageDisconnected
 	}
 	bucket, _ := config["bucket"].(string)
 	if bucket == "" {
-		bucket = bucketName
-		if bucket == "" {
-			bucket = w.defaultBucket
-		}
+		bucket = route.BucketName
+	}
+	if strings.TrimSpace(bucket) == "" {
+		return nil, "", ErrStorageDisconnected
 	}
 	return storage, bucket, nil
+}
+
+func writeStorageRoutingError(resp http.ResponseWriter, err error) {
+	resp.Header().Set("Content-Type", "application/json")
+	resp.WriteHeader(http.StatusServiceUnavailable)
+	code := "storage_disconnected"
+	message := "Mailbox storage is currently unavailable. Please retry later."
+	if errors.Is(err, ErrStorageNotConfigured) {
+		code = "storage_not_configured"
+		message = "Mailbox storage is not configured."
+	} else if errors.Is(err, ErrStorageRouting) {
+		code = "storage_routing_unavailable"
+	} else if errors.Is(err, ErrStorageAssignment) {
+		code = "storage_assignment_invalid"
+	}
+	_ = json.NewEncoder(resp).Encode(map[string]string{
+		"status":  "error",
+		"code":    code,
+		"message": message,
+	})
+}
+
+func writeStorageProviderError(resp http.ResponseWriter, operation string, err error) {
+	log.Printf("storage provider operation failed op=%s error_type=%T", operation, err)
+	http.Error(resp, "Storage provider operation failed", http.StatusBadGateway)
+}
+
+func zeroBytes(value []byte) {
+	for i := range value {
+		value[i] = 0
+	}
 }
 
 func (w *StorageWorker) healthHandler(resp http.ResponseWriter, req *http.Request) {
 	ctx, cancel := context.WithTimeout(req.Context(), 5*time.Second)
 	defer cancel()
 	// Test default storage
-	if w.defaultStorage != nil {
-		if err := w.defaultStorage.TestConnection(ctx); err != nil {
+	if w.platformStorage != nil {
+		if err := w.platformStorage.TestConnection(ctx); err != nil {
 			resp.WriteHeader(http.StatusServiceUnavailable)
 			json.NewEncoder(resp).Encode(map[string]string{"status": "unhealthy", "error": err.Error()})
 			return
@@ -1073,13 +1148,7 @@ func (w *StorageWorker) storeHandler(resp http.ResponseWriter, req *http.Request
 	defer cancel()
 	st, bucket, err := w.getStorageForMailbox(ctx, mailboxID)
 	if err != nil {
-		if errors.Is(err, ErrStorageDisconnected) {
-			resp.Header().Set("Content-Type", "application/json")
-			resp.WriteHeader(http.StatusServiceUnavailable)
-			json.NewEncoder(resp).Encode(map[string]string{"status": "error", "code": "storage_disconnected", "message": "Mailbox storage is currently unavailable. Please reconnect storage."})
-			return
-		}
-		http.Error(resp, fmt.Sprintf("Failed to get storage: %v", err), http.StatusInternalServerError)
+		writeStorageRoutingError(resp, err)
 		return
 	}
 	if st == nil {
@@ -1087,7 +1156,7 @@ func (w *StorageWorker) storeHandler(resp http.ResponseWriter, req *http.Request
 		return
 	}
 	if err := st.PutObject(ctx, bucket, objectKey, reader, size); err != nil {
-		http.Error(resp, fmt.Sprintf("Failed to store object: %v", err), http.StatusInternalServerError)
+		writeStorageProviderError(resp, "store", err)
 		return
 	}
 	resp.Header().Set("Content-Type", "application/json")
@@ -1123,13 +1192,7 @@ func (w *StorageWorker) retrieveHandler(resp http.ResponseWriter, req *http.Requ
 	defer cancel()
 	st, bucket, err := w.getStorageForMailbox(ctx, mailboxID)
 	if err != nil {
-		if errors.Is(err, ErrStorageDisconnected) {
-			resp.Header().Set("Content-Type", "application/json")
-			resp.WriteHeader(http.StatusServiceUnavailable)
-			json.NewEncoder(resp).Encode(map[string]string{"status": "error", "code": "storage_disconnected", "message": "Mailbox storage is currently unavailable. Please reconnect storage."})
-			return
-		}
-		http.Error(resp, fmt.Sprintf("Failed to get storage: %v", err), http.StatusInternalServerError)
+		writeStorageRoutingError(resp, err)
 		return
 	}
 	if st == nil {
@@ -1138,13 +1201,13 @@ func (w *StorageWorker) retrieveHandler(resp http.ResponseWriter, req *http.Requ
 	}
 	rc, err := st.GetObject(ctx, bucket, objectKey)
 	if err != nil {
-		http.Error(resp, fmt.Sprintf("Failed to retrieve object: %v", err), http.StatusInternalServerError)
+		writeStorageProviderError(resp, "retrieve", err)
 		return
 	}
 	defer rc.Close()
 	data, err := io.ReadAll(rc)
 	if err != nil {
-		http.Error(resp, fmt.Sprintf("Failed to read object: %v", err), http.StatusInternalServerError)
+		writeStorageProviderError(resp, "retrieve_read", err)
 		return
 	}
 	resp.Header().Set("Content-Type", "application/json")
@@ -1183,17 +1246,7 @@ func (w *StorageWorker) retrieveStreamHandler(resp http.ResponseWriter, req *htt
 	defer cancel()
 	st, bucket, err := w.getStorageForMailbox(ctx, mailboxID)
 	if err != nil {
-		if errors.Is(err, ErrStorageDisconnected) {
-			resp.Header().Set("Content-Type", "application/json")
-			resp.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(resp).Encode(map[string]string{
-				"status":  "error",
-				"code":    "storage_disconnected",
-				"message": "Mailbox storage is currently unavailable. Please reconnect storage.",
-			})
-			return
-		}
-		http.Error(resp, fmt.Sprintf("Failed to get storage: %v", err), http.StatusBadGateway)
+		writeStorageRoutingError(resp, err)
 		return
 	}
 	if st == nil {
@@ -1226,7 +1279,7 @@ func (w *StorageWorker) retrieveStreamHandler(resp http.ResponseWriter, req *htt
 			http.Error(resp, "object not found", http.StatusNotFound)
 			return
 		}
-		http.Error(resp, fmt.Sprintf("Failed to retrieve object: %v", err), http.StatusBadGateway)
+		writeStorageProviderError(resp, "retrieve_stream", err)
 		return
 	}
 	defer rc.Close()
@@ -1272,17 +1325,11 @@ func (w *StorageWorker) deleteHandler(resp http.ResponseWriter, req *http.Reques
 	defer cancel()
 	st, bucket, err := w.getStorageForMailbox(ctx, mailboxID)
 	if err != nil {
-		if errors.Is(err, ErrStorageDisconnected) {
-			resp.Header().Set("Content-Type", "application/json")
-			resp.WriteHeader(http.StatusServiceUnavailable)
-			json.NewEncoder(resp).Encode(map[string]string{"status": "error", "code": "storage_disconnected", "message": "Mailbox storage is currently unavailable. Please reconnect storage."})
-			return
-		}
-		http.Error(resp, fmt.Sprintf("Failed to get storage: %v", err), http.StatusInternalServerError)
+		writeStorageRoutingError(resp, err)
 		return
 	}
 	if err := st.DeleteObject(ctx, bucket, objectKey); err != nil {
-		http.Error(resp, fmt.Sprintf("Failed to delete object: %v", err), http.StatusInternalServerError)
+		writeStorageProviderError(resp, "delete", err)
 		return
 	}
 	resp.Header().Set("Content-Type", "application/json")
@@ -1333,18 +1380,12 @@ func (w *StorageWorker) listHandler(resp http.ResponseWriter, req *http.Request)
 	defer cancel()
 	st, bucketResolved, err := w.getStorageForMailbox(ctx, mailboxID)
 	if err != nil {
-		if errors.Is(err, ErrStorageDisconnected) {
-			resp.Header().Set("Content-Type", "application/json")
-			resp.WriteHeader(http.StatusServiceUnavailable)
-			json.NewEncoder(resp).Encode(map[string]string{"status": "error", "code": "storage_disconnected", "message": "Mailbox storage is currently unavailable. Please reconnect storage."})
-			return
-		}
-		http.Error(resp, fmt.Sprintf("Failed to get storage: %v", err), http.StatusInternalServerError)
+		writeStorageRoutingError(resp, err)
 		return
 	}
 	objs, err := st.ListObjects(ctx, bucketResolved, prefix)
 	if err != nil {
-		http.Error(resp, fmt.Sprintf("Failed to list: %v", err), http.StatusInternalServerError)
+		writeStorageProviderError(resp, "list", err)
 		return
 	}
 	var keys []string
@@ -1388,18 +1429,12 @@ func (w *StorageWorker) headHandler(resp http.ResponseWriter, req *http.Request)
 	defer cancel()
 	st, bucket, err := w.getStorageForMailbox(ctx, mailboxID)
 	if err != nil {
-		if errors.Is(err, ErrStorageDisconnected) {
-			resp.Header().Set("Content-Type", "application/json")
-			resp.WriteHeader(http.StatusServiceUnavailable)
-			json.NewEncoder(resp).Encode(map[string]string{"status": "error", "code": "storage_disconnected", "message": "Mailbox storage is currently unavailable. Please reconnect storage."})
-			return
-		}
-		http.Error(resp, fmt.Sprintf("Failed to get storage: %v", err), http.StatusInternalServerError)
+		writeStorageRoutingError(resp, err)
 		return
 	}
 	info, err := st.HeadObject(ctx, bucket, objectKey)
 	if err != nil {
-		http.Error(resp, fmt.Sprintf("Head failed: %v", err), http.StatusNotFound)
+		writeStorageProviderError(resp, "head", err)
 		return
 	}
 	resp.Header().Set("Content-Type", "application/json")

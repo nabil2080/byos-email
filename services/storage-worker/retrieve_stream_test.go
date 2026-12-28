@@ -30,11 +30,8 @@ func TestRetrieveStreamHandler(t *testing.T) {
 		t.Fatalf("PutObject: %v", err)
 	}
 
-	worker := &StorageWorker{
-		defaultStorage: mockDrive,
-		defaultBucket:  "byos-test",
-		dbURL:          "postgres://127.0.0.1:1/nonexistent?sslmode=disable",
-	}
+	worker := &StorageWorker{}
+	configureTestStorageRouting(t, worker, mockDrive, "byos-test")
 
 	// 1. Missing X-Internal-Key -> 403
 	body, _ := json.Marshal(RetrieveRequest{MailboxID: mailboxID, ObjectKey: objKey})
@@ -149,11 +146,8 @@ func TestRetrieveStreamLiveMinIOOptIn(t *testing.T) {
 		_ = s3.DeleteObject(context.Background(), bucket, objKey)
 	}()
 
-	worker := &StorageWorker{
-		defaultStorage: s3,
-		defaultBucket:  bucket,
-		dbURL:          "postgres://nonexistent:nonexistent@127.0.0.1:1/nonexistent",
-	}
+	worker := &StorageWorker{}
+	configureTestStorageRouting(t, worker, s3, bucket)
 
 	// 1. Live MinIO retrieve-stream returns exact ciphertext + Content-Length
 	body, _ := json.Marshal(RetrieveRequest{MailboxID: mailboxID, ObjectKey: objKey})

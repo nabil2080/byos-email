@@ -1,0 +1,23 @@
+﻿flowchart TB
+  BYOS[BYOS project]
+  BYOS --> Product[Product and user experience]
+  BYOS --> Platform[Infrastructure and platform]
+  BYOS --> Email[Email functionality]
+  BYOS --> Security[Security and cryptography]
+  BYOS --> Data[Storage and data management]
+  BYOS --> Quality[Testing and quality]
+  BYOS --> Ops[Deployment and business readiness]
+  Product --> Apps[Webmail · Control Plane · Public Site · Support CRM]
+  Platform --> Services[APIs · workers · databases · SMTP]
+  Email --> MailPath[Inbound · routing · stored message · outbound]
+  Security --> Keys[Identity · authorization · key ownership · browser boundary]
+  Data --> Assign[Mailbox assignment · providers · migration · recovery]
+  Quality --> Evidence[Unit · integration · browser · security · release evidence]
+  Ops --> Local[Local development]
+  Ops --> Production[Production prerequisites]
+  Apps --> Services
+  Services --> MailPath
+  MailPath --> Assign
+  Keys -. constrains access and crypto boundaries .-> MailPath
+  Evidence -. evaluates .-> Apps
+  Evidence -. evaluates .-> Services

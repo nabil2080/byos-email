@@ -1,0 +1,1426 @@
+{
+  "schemaVersion": 1,
+  "baseline": {
+    "repository": "F:\\Codex\\byos-email",
+    "branch": "main",
+    "head": "863b246f7d343a6afcfded39295d48759884491d",
+    "worktreeWasAlreadyDirty": true,
+    "testsRun": false
+  },
+  "counts": {
+    "unknownAreaRecords": 0,
+    "unknownComponentRecords": 25,
+    "uniqueComponentIds": 25
+  },
+  "areaRecords": [],
+  "componentRecords": [
+    {
+      "id": "compose",
+      "name": "Docker Compose",
+      "areaId": "infrastructure",
+      "subarea": "Compose services, profiles, ports, and networks",
+      "currentStatus": "UNKNOWN",
+      "description": "Canonical local Compose topology: core data services, apps and workers, with a separate optional mail profile.",
+      "sourceReferences": [
+        "infra/docker-compose.yml"
+      ],
+      "relatedComponents": [
+        "local-launch",
+        "postgres",
+        "redis",
+        "minio",
+        "mail-stack"
+      ],
+      "dependencies": [
+        {
+          "id": "local-launch",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "postgres",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "redis",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "minio",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "mail-stack",
+          "knownStatus": "UNKNOWN"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "infra/docker-compose.yml"
+      ],
+      "historicalEvidence": [
+        "docs/project-map/infrastructure/local-development.md",
+        "docs/project-map/infrastructure/architecture.md"
+      ],
+      "relatedDocumentation": [
+        "docs/project-map/infrastructure/local-development.md",
+        "docs/project-map/infrastructure/architecture.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "IMPLEMENTED_VERIFICATION_STALE",
+      "classificationRationale": "Compose defines infrastructure, service profiles, local images/builds and declared volumes; no daemon or service lifecycle operation was used.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "NOT_EXECUTED"
+    },
+    {
+      "id": "postgres",
+      "name": "PostgreSQL and migrations",
+      "areaId": "infrastructure",
+      "subarea": "PostgreSQL, migrations, Redis, and MinIO",
+      "currentStatus": "UNKNOWN",
+      "description": "PostgreSQL metadata persistence, canonical migration runner, WAL archive volume, and backup integration.",
+      "sourceReferences": [
+        "infra/postgres/migrations",
+        "tools/byos-migrate"
+      ],
+      "relatedComponents": [
+        "migration-tool",
+        "local-launch"
+      ],
+      "dependencies": [
+        {
+          "id": "migration-tool",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "local-launch",
+          "knownStatus": "UNKNOWN"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "infra/postgres/migrations",
+        "docs/c692_postgres_controlled_startup_recovery_report.md"
+      ],
+      "historicalEvidence": [
+        "docs/project-map/infrastructure/data-and-migrations.md",
+        "docs/c692_postgres_controlled_startup_recovery_report.md"
+      ],
+      "relatedDocumentation": [
+        "docs/project-map/infrastructure/data-and-migrations.md",
+        "docs/c692_postgres_controlled_startup_recovery_report.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "IMPLEMENTED_VERIFICATION_STALE",
+      "classificationRationale": "Migration files and a dedicated migration runner exist. C6.9.7.15 contains historical isolated identity evidence, not a current full-stack database run.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "NOT_EXECUTED"
+    },
+    {
+      "id": "redis",
+      "name": "Redis",
+      "areaId": "infrastructure",
+      "subarea": "PostgreSQL, migrations, Redis, and MinIO",
+      "currentStatus": "UNKNOWN",
+      "description": "Operational rate-limit, queue/event, and short-lived coordination state for selected services.",
+      "sourceReferences": [
+        "infra/redis",
+        "infra/docker-compose.yml"
+      ],
+      "relatedComponents": [
+        "compose",
+        "mail-router",
+        "outbound-worker"
+      ],
+      "dependencies": [
+        {
+          "id": "compose",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "mail-router",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "outbound-worker",
+          "knownStatus": "IMPLEMENTED_VERIFICATION_STALE"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "infra/redis",
+        "docs/c692_redis_controlled_startup_recovery_report.md"
+      ],
+      "historicalEvidence": [
+        "docs/project-map/infrastructure/data-and-migrations.md",
+        "docs/c692_redis_controlled_startup_recovery_report.md"
+      ],
+      "relatedDocumentation": [
+        "docs/project-map/infrastructure/data-and-migrations.md",
+        "docs/c692_redis_controlled_startup_recovery_report.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "IMPLEMENTED_VERIFICATION_STALE",
+      "classificationRationale": "Compose and client/configuration sources exist. Historical Redis recovery evidence exists; current daemon state was not inspected.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "NOT_EXECUTED"
+    },
+    {
+      "id": "minio",
+      "name": "MinIO",
+      "areaId": "infrastructure",
+      "subarea": "PostgreSQL, migrations, Redis, and MinIO",
+      "currentStatus": "UNKNOWN",
+      "description": "Local S3-compatible object provider, initialized bucket, and storage-worker integration.",
+      "sourceReferences": [
+        "infra/minio",
+        "infra/docker-compose.yml"
+      ],
+      "relatedComponents": [
+        "compose",
+        "s3-storage",
+        "storage-encryption"
+      ],
+      "dependencies": [
+        {
+          "id": "compose",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "s3-storage",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "storage-encryption",
+          "knownStatus": "UNKNOWN"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "infra/minio",
+        "docs/c692_mail_stack_and_minio_containment_c6_9_7_9f.md"
+      ],
+      "historicalEvidence": [
+        "docs/project-map/infrastructure/data-and-migrations.md",
+        "docs/c692_mail_stack_and_minio_containment_c6_9_7_9f.md"
+      ],
+      "relatedDocumentation": [
+        "docs/project-map/infrastructure/data-and-migrations.md",
+        "docs/c692_mail_stack_and_minio_containment_c6_9_7_9f.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "IMPLEMENTED_VERIFICATION_STALE",
+      "classificationRationale": "Compose, initialization, adapter and test sources exist. No current provider round trip was run.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "NOT_EXECUTED"
+    },
+    {
+      "id": "mail-stack",
+      "name": "Local SMTP services",
+      "areaId": "infrastructure",
+      "subarea": "SMTP transport, filtering, and local mail sink",
+      "currentStatus": "UNKNOWN",
+      "description": "Optional Postfix relay/submission, Rspamd filtering, inbound bridge, outbound worker, and Mailpit sink.",
+      "sourceReferences": [
+        "infra/postfix",
+        "infra/rspamd",
+        "services/inbound-bridge",
+        "services/outbound-worker"
+      ],
+      "relatedComponents": [
+        "inbound-bridge",
+        "mail-router",
+        "outbound-worker",
+        "local-launch"
+      ],
+      "dependencies": [
+        {
+          "id": "inbound-bridge",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "mail-router",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "outbound-worker",
+          "knownStatus": "IMPLEMENTED_VERIFICATION_STALE"
+        },
+        {
+          "id": "local-launch",
+          "knownStatus": "UNKNOWN"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "services/inbound-bridge",
+        "services/mail-router",
+        "services/outbound-worker"
+      ],
+      "historicalEvidence": [
+        "docs/project-map/infrastructure/service-inventory.md",
+        "docs/project-map/infrastructure/architecture.md",
+        "docs/c692_mail_stack_and_minio_containment_c6_9_7_9f.md"
+      ],
+      "relatedDocumentation": [
+        "docs/project-map/infrastructure/service-inventory.md",
+        "docs/project-map/infrastructure/architecture.md",
+        "docs/c692_mail_stack_and_minio_containment_c6_9_7_9f.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "IMPLEMENTED_VERIFICATION_STALE",
+      "classificationRationale": "Optional local SMTP/filtering services and application integrations exist. No SMTP round trip was run in this audit.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "NOT_EXECUTED"
+    },
+    {
+      "id": "migration-tool",
+      "name": "Migration tool",
+      "areaId": "infrastructure",
+      "subarea": "PostgreSQL, migrations, Redis, and MinIO",
+      "currentStatus": "UNKNOWN",
+      "description": "One-shot Compose migration service and canonical SQL migration files for PostgreSQL.",
+      "sourceReferences": [
+        "tools/byos-migrate",
+        "infra/postgres/migrations"
+      ],
+      "relatedComponents": [
+        "postgres",
+        "local-launch"
+      ],
+      "dependencies": [
+        {
+          "id": "postgres",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "local-launch",
+          "knownStatus": "UNKNOWN"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "tools/byos-migrate"
+      ],
+      "historicalEvidence": [
+        "docs/project-map/infrastructure/data-and-migrations.md",
+        "docs/project-map/infrastructure/local-development.md"
+      ],
+      "relatedDocumentation": [
+        "docs/project-map/infrastructure/data-and-migrations.md",
+        "docs/project-map/infrastructure/local-development.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "IMPLEMENTED_VERIFICATION_STALE",
+      "classificationRationale": "Migration runner and ordered SQL files exist. No migration was invoked against any database.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "NOT_EXECUTED"
+    },
+    {
+      "id": "inbound-bridge",
+      "name": "Inbound Bridge",
+      "areaId": "email",
+      "subarea": "SMTP receive, filtering, and inbound delivery",
+      "currentStatus": "UNKNOWN",
+      "description": "Receives inbound mail and coordinates filtering and routing.",
+      "sourceReferences": [
+        "services/inbound-bridge",
+        "infra/docker-compose.yml"
+      ],
+      "relatedComponents": [
+        "mail-stack",
+        "mail-router"
+      ],
+      "dependencies": [
+        {
+          "id": "mail-stack",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "mail-router",
+          "knownStatus": "UNKNOWN"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "services/inbound-bridge/*_test.go",
+        "docs/09-imap-bridge-architecture.md"
+      ],
+      "historicalEvidence": [
+        "docs/09-imap-bridge-architecture.md"
+      ],
+      "relatedDocumentation": [
+        "docs/09-imap-bridge-architecture.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "IMPLEMENTED_VERIFICATION_STALE",
+      "classificationRationale": "SMTP bridge, recipient verification and router calls exist. One pure address-normalization unit test ran; no SMTP/service integration ran.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "EXECUTED"
+    },
+    {
+      "id": "mail-router",
+      "name": "Mail Router",
+      "areaId": "email",
+      "subarea": "SMTP receive, filtering, and inbound delivery",
+      "currentStatus": "UNKNOWN",
+      "description": "Resolves recipient and mailbox policy and coordinates inbound processing.",
+      "sourceReferences": [
+        "services/mail-router"
+      ],
+      "relatedComponents": [
+        "inbound-bridge",
+        "message-api",
+        "crypto-core",
+        "storage-encryption"
+      ],
+      "dependencies": [
+        {
+          "id": "inbound-bridge",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "message-api",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "crypto-core",
+          "knownStatus": "IMPLEMENTED_VERIFICATION_STALE"
+        },
+        {
+          "id": "storage-encryption",
+          "knownStatus": "UNKNOWN"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "services/mail-router/*_test.go",
+        "docs/email_pipeline_integrity_release_c6_report.md"
+      ],
+      "historicalEvidence": [
+        "docs/email_pipeline_integrity_release_c6_report.md"
+      ],
+      "relatedDocumentation": [
+        "docs/email_pipeline_integrity_release_c6_report.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "PARTIALLY_IMPLEMENTED",
+      "classificationRationale": "Inbound routing and worker calls exist, but the ordinary X-Wing wrapped-message flow reaches an X25519-only Webmail opener when the mailbox X-Wing public key is supplied. See F-001.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "EXECUTED"
+    },
+    {
+      "id": "message-api",
+      "name": "Message API",
+      "areaId": "email",
+      "subarea": "Message, folder, search, draft, and attachment APIs",
+      "currentStatus": "UNKNOWN",
+      "description": "Message body, folders, labels, attachments, drafts, contacts, threads, and outbound endpoints.",
+      "sourceReferences": [
+        "services/api/main.go",
+        "services/api"
+      ],
+      "relatedComponents": [
+        "identity",
+        "authorization",
+        "mail-router",
+        "storage-encryption"
+      ],
+      "dependencies": [
+        {
+          "id": "identity",
+          "knownStatus": "IMPLEMENTED_VERIFICATION_STALE"
+        },
+        {
+          "id": "authorization",
+          "knownStatus": "IMPLEMENTED_VERIFICATION_STALE"
+        },
+        {
+          "id": "mail-router",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "storage-encryption",
+          "knownStatus": "UNKNOWN"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "services/api/*message*_test.go",
+        "docs/email_pipeline_integrity_release_c6_report.md"
+      ],
+      "historicalEvidence": [
+        "docs/email_pipeline_integrity_release_c6_report.md"
+      ],
+      "relatedDocumentation": [
+        "docs/email_pipeline_integrity_release_c6_report.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "PARTIALLY_IMPLEMENTED",
+      "classificationRationale": "Message endpoints and body retrieval exist, but ordinary non-empty X-Wing wrapped keys are returned through the generic body fields without algorithm-aware client dispatch. See F-001.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "NOT_EXECUTED"
+    },
+    {
+      "id": "html-rendering",
+      "name": "HTML message rendering",
+      "areaId": "email",
+      "subarea": "HTML mail rendering and browser isolation",
+      "currentStatus": "UNKNOWN",
+      "description": "Sanitizes and constrains HTML email display in the browser.",
+      "sourceReferences": [
+        "apps/webmail/src/components/ReadingPane.tsx"
+      ],
+      "relatedComponents": [
+        "webmail",
+        "browser-tests"
+      ],
+      "dependencies": [
+        {
+          "id": "webmail",
+          "knownStatus": "IMPLEMENTED_VERIFICATION_STALE"
+        },
+        {
+          "id": "browser-tests",
+          "knownStatus": "UNKNOWN"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "apps/webmail/src/components/ReadingPane.tsx",
+        "tests/browser/test_reading_pane_security_isolation.mjs",
+        "docs/email_html_isolation_release_c1_2_final_closure_report.md"
+      ],
+      "historicalEvidence": [
+        "docs/email_html_isolation_release_c1_2_final_closure_report.md"
+      ],
+      "relatedDocumentation": [
+        "docs/email_html_isolation_release_c1_2_final_closure_report.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "IMPLEMENTED_VERIFICATION_STALE",
+      "classificationRationale": "Rendering and sanitizer sources exist; unit coverage ran for the Webmail package, but the historical real-browser HTML isolation journey was not rerun.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "NOT_EXECUTED"
+    },
+    {
+      "id": "email-quality",
+      "name": "Email acceptance evidence",
+      "areaId": "email",
+      "subarea": "Email pipeline acceptance evidence",
+      "currentStatus": "UNKNOWN",
+      "description": "Historical integration and release acceptance records for email behavior.",
+      "sourceReferences": [
+        "tests",
+        "TEST_READY.md"
+      ],
+      "relatedComponents": [
+        "inbound-bridge",
+        "mail-router",
+        "outbound-worker",
+        "browser-tests"
+      ],
+      "dependencies": [
+        {
+          "id": "inbound-bridge",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "mail-router",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "outbound-worker",
+          "knownStatus": "IMPLEMENTED_VERIFICATION_STALE"
+        },
+        {
+          "id": "browser-tests",
+          "knownStatus": "UNKNOWN"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "TEST_READY.md",
+        "docs/email_pipeline_integrity_release_c6_report.md"
+      ],
+      "historicalEvidence": [
+        "TEST_READY.md"
+      ],
+      "relatedDocumentation": [
+        "TEST_READY.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "IMPLEMENTED_VERIFICATION_STALE",
+      "classificationRationale": "Historical email acceptance reports and current pipeline tests exist; no current SMTP-to-mailbox acceptance journey was run.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "NOT_EXECUTED"
+    },
+    {
+      "id": "s3-storage",
+      "name": "S3-compatible provider",
+      "areaId": "storage",
+      "subarea": "S3-compatible provider",
+      "currentStatus": "UNKNOWN",
+      "description": "Storage worker provider adapter used with MinIO and compatible object stores.",
+      "sourceReferences": [
+        "services/storage-worker",
+        "infra/minio"
+      ],
+      "relatedComponents": [
+        "storage-routing",
+        "minio"
+      ],
+      "dependencies": [
+        {
+          "id": "storage-routing",
+          "knownStatus": "PARTIALLY_IMPLEMENTED"
+        },
+        {
+          "id": "minio",
+          "knownStatus": "UNKNOWN"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "services/storage-worker/*_test.go",
+        "docs/c697_storage_routing_remediation_c6_9_7_13.md"
+      ],
+      "historicalEvidence": [
+        "docs/c69_storage_architecture_decision.md"
+      ],
+      "relatedDocumentation": [
+        "docs/c69_storage_architecture_decision.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "IMPLEMENTED_VERIFICATION_STALE",
+      "classificationRationale": "S3 adapter and storage-worker route tests exist, including prior C6.9.7.13 evidence. No live provider was contacted in this audit.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "NOT_EXECUTED"
+    },
+    {
+      "id": "storage-encryption",
+      "name": "Stored object encryption",
+      "areaId": "storage",
+      "subarea": "Stored object encryption",
+      "currentStatus": "UNKNOWN",
+      "description": "Encrypts mailbox objects before provider persistence and retrieves them through mailbox paths.",
+      "sourceReferences": [
+        "services/storage-worker",
+        "apps/webmail/src/attachment_crypto.ts"
+      ],
+      "relatedComponents": [
+        "crypto-core",
+        "storage-routing"
+      ],
+      "dependencies": [
+        {
+          "id": "crypto-core",
+          "knownStatus": "IMPLEMENTED_VERIFICATION_STALE"
+        },
+        {
+          "id": "storage-routing",
+          "knownStatus": "PARTIALLY_IMPLEMENTED"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "services/storage-worker/*_test.go",
+        "apps/webmail/src/attachment_crypto.test.ts"
+      ],
+      "historicalEvidence": [
+        "docs/c692_storage_crypto_worker_security_remediation_c6_9_7_report.md"
+      ],
+      "relatedDocumentation": [
+        "docs/c692_storage_crypto_worker_security_remediation_c6_9_7_report.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "PARTIALLY_IMPLEMENTED",
+      "classificationRationale": "Synthetic Webmail crypto tests ran, but they do not cover the ordinary stored inbound X-Wing wrapper mismatch documented in F-001.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "EXECUTED"
+    },
+    {
+      "id": "go-tests",
+      "name": "Go service tests",
+      "areaId": "testing",
+      "subarea": "Go service tests",
+      "currentStatus": "UNKNOWN",
+      "description": "Unit and handler suites across Go services.",
+      "sourceReferences": [
+        "services"
+      ],
+      "relatedComponents": [
+        "go-runtime"
+      ],
+      "dependencies": [
+        {
+          "id": "go-runtime",
+          "knownStatus": "not in Explorer component records"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "services/**/**/*_test.go"
+      ],
+      "historicalEvidence": [],
+      "relatedDocumentation": [],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "IMPLEMENTED_VERIFICATION_STALE",
+      "classificationRationale": "Go test sources exist across the repository. Three targeted pure unit tests ran; this was not a full Go suite run.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "EXECUTED"
+    },
+    {
+      "id": "rust-tests",
+      "name": "Rust tests",
+      "areaId": "testing",
+      "subarea": "Rust crypto and outbound tests",
+      "currentStatus": "UNKNOWN",
+      "description": "Crypto-core and outbound worker test suites.",
+      "sourceReferences": [
+        "packages/crypto-core/tests",
+        "services/outbound-worker"
+      ],
+      "relatedComponents": [
+        "rust-runtime"
+      ],
+      "dependencies": [
+        {
+          "id": "rust-runtime",
+          "knownStatus": "not in Explorer component records"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "packages/crypto-core",
+        "services/outbound-worker"
+      ],
+      "historicalEvidence": [
+        "docs/web_app_architecture_and_tooling_audit_report.md"
+      ],
+      "relatedDocumentation": [
+        "docs/web_app_architecture_and_tooling_audit_report.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "BLOCKED",
+      "classificationRationale": "Rust test sources and manifests exist, but Cargo was not available on the inspected host PATH. No Rust test ran.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "BLOCKED"
+    },
+    {
+      "id": "webmail-tests",
+      "name": "Webmail tests",
+      "areaId": "testing",
+      "subarea": "Webmail test runner",
+      "currentStatus": "UNKNOWN",
+      "description": "Custom runner and Vitest files for webmail logic/components.",
+      "sourceReferences": [
+        "apps/webmail/src"
+      ],
+      "relatedComponents": [
+        "webmail",
+        "node-runtime"
+      ],
+      "dependencies": [
+        {
+          "id": "webmail",
+          "knownStatus": "IMPLEMENTED_VERIFICATION_STALE"
+        },
+        {
+          "id": "node-runtime",
+          "knownStatus": "not in Explorer component records"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "apps/webmail/src/**/*.test.*"
+      ],
+      "historicalEvidence": [
+        "TEST_INFRA.md"
+      ],
+      "relatedDocumentation": [
+        "TEST_INFRA.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "IMPLEMENTED_VERIFICATION_STALE",
+      "classificationRationale": "The existing Webmail unit runner executed 735 assertions with zero failed assertions. Browser and service integration journeys remain outside this run.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "EXECUTED"
+    },
+    {
+      "id": "browser-tests",
+      "name": "Browser tests",
+      "areaId": "testing",
+      "subarea": "Browser acceptance",
+      "currentStatus": "UNKNOWN",
+      "description": "Puppeteer-based scripts for user-facing, viewport, and accessibility checks.",
+      "sourceReferences": [
+        "tests/browser"
+      ],
+      "relatedComponents": [
+        "webmail",
+        "local-launch"
+      ],
+      "dependencies": [
+        {
+          "id": "webmail",
+          "knownStatus": "IMPLEMENTED_VERIFICATION_STALE"
+        },
+        {
+          "id": "local-launch",
+          "knownStatus": "UNKNOWN"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "tests/browser/**/*.mjs"
+      ],
+      "historicalEvidence": [
+        "TEST_READY.md",
+        "TEST_INFRA.md"
+      ],
+      "relatedDocumentation": [
+        "TEST_READY.md",
+        "TEST_INFRA.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "IMPLEMENTED_VERIFICATION_STALE",
+      "classificationRationale": "Browser scripts and historical reports exist. No app/browser target or account was used in this audit.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "BLOCKED"
+    },
+    {
+      "id": "security-tests",
+      "name": "Security and failure tests",
+      "areaId": "testing",
+      "subarea": "Security and failure tests",
+      "currentStatus": "UNKNOWN",
+      "description": "Authorization, crypto, storage isolation, and controlled failure cases.",
+      "sourceReferences": [
+        "services",
+        "packages/crypto-core/tests",
+        "tools/storage_worker_db_identity_verify.sql"
+      ],
+      "relatedComponents": [
+        "authorization",
+        "identity",
+        "crypto-core",
+        "postgres"
+      ],
+      "dependencies": [
+        {
+          "id": "authorization",
+          "knownStatus": "IMPLEMENTED_VERIFICATION_STALE"
+        },
+        {
+          "id": "identity",
+          "knownStatus": "IMPLEMENTED_VERIFICATION_STALE"
+        },
+        {
+          "id": "crypto-core",
+          "knownStatus": "IMPLEMENTED_VERIFICATION_STALE"
+        },
+        {
+          "id": "postgres",
+          "knownStatus": "UNKNOWN"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "services/**/*security*_test.go",
+        "tools/storage_worker_db_identity_verify.sql"
+      ],
+      "historicalEvidence": [
+        "docs/c692_residual_security_findings_matrix_c6_9_6.md"
+      ],
+      "relatedDocumentation": [
+        "docs/c692_residual_security_findings_matrix_c6_9_6.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "IMPLEMENTED_VERIFICATION_STALE",
+      "classificationRationale": "Security-focused unit coverage is included in the Webmail run and security test sources exist. Dynamic security checks and service-backed suites were not run.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "EXECUTED"
+    },
+    {
+      "id": "release-acceptance",
+      "name": "Release acceptance",
+      "areaId": "testing",
+      "subarea": "Release acceptance evidence",
+      "currentStatus": "UNKNOWN",
+      "description": "Historical release reports and acceptance matrices for scoped product and service checks.",
+      "sourceReferences": [
+        "docs",
+        "tests"
+      ],
+      "relatedComponents": [
+        "go-tests",
+        "rust-tests",
+        "webmail-tests",
+        "browser-tests"
+      ],
+      "dependencies": [
+        {
+          "id": "go-tests",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "rust-tests",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "webmail-tests",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "browser-tests",
+          "knownStatus": "UNKNOWN"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "TEST_READY.md",
+        "docs"
+      ],
+      "historicalEvidence": [
+        "TEST_READY.md"
+      ],
+      "relatedDocumentation": [
+        "TEST_READY.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "IMPLEMENTED_VERIFICATION_STALE",
+      "classificationRationale": "Acceptance plans and historical reports exist; the aggregate release journey was not run because it requires broader service and account state.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "BLOCKED"
+    },
+    {
+      "id": "local-launch",
+      "name": "Local launch",
+      "areaId": "deployment",
+      "subarea": "Local launch",
+      "currentStatus": "UNKNOWN",
+      "description": "Local Compose and scripts for starting development services.",
+      "sourceReferences": [
+        "scripts",
+        "infra/docker-compose.yml",
+        "docs/05-local-dev-start.md"
+      ],
+      "relatedComponents": [
+        "compose",
+        "postgres",
+        "redis",
+        "minio"
+      ],
+      "dependencies": [
+        {
+          "id": "compose",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "postgres",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "redis",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "minio",
+          "knownStatus": "UNKNOWN"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "docs/05-local-dev-start.md",
+        "infra/docker-compose.yml"
+      ],
+      "historicalEvidence": [
+        "docs/05-local-dev-start.md"
+      ],
+      "relatedDocumentation": [
+        "docs/05-local-dev-start.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "IMPLEMENTED_VERIFICATION_STALE",
+      "classificationRationale": "Launch instructions and scripts exist. No BYOS service was started.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "NOT_EXECUTED"
+    },
+    {
+      "id": "dns",
+      "name": "DNS and mail authentication",
+      "areaId": "deployment",
+      "subarea": "DNS and mail authentication",
+      "currentStatus": "UNKNOWN",
+      "description": "Domain ownership and production mail authentication require customer DNS records.",
+      "sourceReferences": [
+        "services/api"
+      ],
+      "relatedComponents": [
+        "production-platform"
+      ],
+      "dependencies": [
+        {
+          "id": "production-platform",
+          "knownStatus": "UNKNOWN"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "services/api",
+        "docs/00-system-architecture.md"
+      ],
+      "historicalEvidence": [
+        "docs/00-system-architecture.md"
+      ],
+      "relatedDocumentation": [
+        "docs/00-system-architecture.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "IMPLEMENTED_VERIFICATION_STALE",
+      "classificationRationale": "Domain record construction and DNS verification code exist; one pure record-construction test ran. No external DNS lookup or provider change was performed.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "EXECUTED"
+    },
+    {
+      "id": "oauth-provider",
+      "name": "Live OAuth configuration",
+      "areaId": "deployment",
+      "subarea": "Live OAuth configuration",
+      "currentStatus": "UNKNOWN",
+      "description": "Google Drive OAuth code exists; live client configuration and integration are not established.",
+      "sourceReferences": [
+        "services/api/storage.go"
+      ],
+      "relatedComponents": [
+        "s3-storage",
+        "production-platform"
+      ],
+      "dependencies": [
+        {
+          "id": "s3-storage",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "production-platform",
+          "knownStatus": "UNKNOWN"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "services/api/storage.go",
+        "docs/c69_storage_architecture_decision.md"
+      ],
+      "historicalEvidence": [
+        "docs/c69_storage_architecture_decision.md"
+      ],
+      "relatedDocumentation": [
+        "docs/c69_storage_architecture_decision.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "BLOCKED",
+      "classificationRationale": "Google Drive OAuth handler code exists, but live provider execution requires configured external credentials and an approved isolated callback flow; neither was used.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "NOT_EXECUTED"
+    },
+    {
+      "id": "production-platform",
+      "name": "Production platform",
+      "areaId": "deployment",
+      "subarea": "Production platform",
+      "currentStatus": "UNKNOWN",
+      "description": "Production cloud target and runtime are not established in this map.",
+      "sourceReferences": [
+        "infra"
+      ],
+      "relatedComponents": [
+        "dns",
+        "oauth-provider",
+        "monitoring"
+      ],
+      "dependencies": [
+        {
+          "id": "dns",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "oauth-provider",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "monitoring",
+          "knownStatus": "UNKNOWN"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "infra",
+        "docs/project-map/deployment/deployment.md"
+      ],
+      "historicalEvidence": [],
+      "relatedDocumentation": [],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "NOT_IMPLEMENTED",
+      "classificationRationale": "The inspected repository contains local Compose and local scripts but no production deployment platform manifests or operational target.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "NOT_EXECUTED"
+    },
+    {
+      "id": "monitoring",
+      "name": "Monitoring and operations",
+      "areaId": "deployment",
+      "subarea": "Monitoring and operations",
+      "currentStatus": "UNKNOWN",
+      "description": "Production alerting, telemetry, incident response, and SLO ownership are not established.",
+      "sourceReferences": [
+        "infra",
+        "services"
+      ],
+      "relatedComponents": [
+        "production-platform"
+      ],
+      "dependencies": [
+        {
+          "id": "production-platform",
+          "knownStatus": "UNKNOWN"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "infra",
+        "services"
+      ],
+      "historicalEvidence": [],
+      "relatedDocumentation": [],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "PARTIALLY_IMPLEMENTED",
+      "classificationRationale": "Health endpoints and Compose health checks exist; no monitoring backend, alerting configuration, or production telemetry target was found in the inspected paths.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "NOT_EXECUTED"
+    },
+    {
+      "id": "operations",
+      "name": "Customer and delivery operations",
+      "areaId": "deployment",
+      "subarea": "Customer and delivery operations",
+      "currentStatus": "UNKNOWN",
+      "description": "Support, abuse, deliverability, recovery, and customer operations.",
+      "sourceReferences": [
+        "apps/support-crm",
+        "services/outbound-worker",
+        "tools/byos-backup"
+      ],
+      "relatedComponents": [
+        "production-platform",
+        "mail-stack",
+        "backup-restore"
+      ],
+      "dependencies": [
+        {
+          "id": "production-platform",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "mail-stack",
+          "knownStatus": "UNKNOWN"
+        },
+        {
+          "id": "backup-restore",
+          "knownStatus": "IMPLEMENTED_VERIFICATION_STALE"
+        }
+      ],
+      "existingTestsOrArtifacts": [
+        "apps/support-crm",
+        "services/outbound-worker",
+        "tools/byos-backup"
+      ],
+      "historicalEvidence": [
+        "docs/support_platform_phase_01_completion_report.md"
+      ],
+      "relatedDocumentation": [
+        "docs/support_platform_phase_01_completion_report.md"
+      ],
+      "investigationState": "STATIC_REVIEWED",
+      "preliminaryClassification": "PARTIALLY_IMPLEMENTED",
+      "classificationRationale": "Backup/restore tooling and operational code exist. Backup, restore and service lifecycle commands were not run; production ownership and runbooks remain unestablished.",
+      "potentialVerification": [
+        "Static source and call-site tracing",
+        "Historical report scope review"
+      ],
+      "safetyConstraints": [
+        "No existing DB/volume mutation",
+        "No production credentials or customer data",
+        "Runtime tests require isolated or explicitly authorized targets"
+      ],
+      "potentialTestRequirements": [
+        "Targeted existing test if isolated and non-mutating",
+        "Integration/browser only after prerequisites and data impact are assessed"
+      ],
+      "latestTestState": "NOT_EXECUTED"
+    }
+  ]
+}

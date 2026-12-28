@@ -1,0 +1,65 @@
+flowchart LR
+  subgraph Client[User-controlled browser boundary]
+    User[User session]
+    Webmail[Webmail]
+    WASM[Crypto worker and WASM]
+    MailboxKey[Unlocked mailbox key in client]
+  end
+
+  subgraph Services[BYOS services]
+    API[Customer API: auth and object authorization]
+    Admin[Admin API: privileged capabilities]
+    Router[Mail router]
+    Crypto[Crypto worker]
+    Storage[Storage worker: capability and route checks]
+    Outbound[Outbound worker: delivery key]
+  end
+
+  subgraph Data[Persistence and providers]
+    DB[(PostgreSQL: metadata and wrapped keys)]
+    Queue[(Redis / outbound state)]
+    Cipher[Encrypted message and attachment objects]
+    Provider[(MinIO or configured provider)]
+  end
+
+  subgraph External[External mail boundaries]
+    InSMTP[Inbound SMTP]
+    Filter[Inbound filter]
+    OutSMTP[SMTP relay / external MX]
+  end
+
+  User --> Webmail
+  Webmail -->|session, mailbox APIs| API
+  API -->|wrapped keys and metadata| Webmail
+  Webmail --> WASM
+  WASM -->|client unlock/decrypt| MailboxKey
+  MailboxKey --> WASM
+  API -->|policy and wrapped key records| DB
+  InSMTP -->|may contain plaintext MIME| Filter
+  Filter --> Router
+  Router -->|plaintext MIME plus public key| Crypto
+  Crypto -->|ciphertext plus wrapped CEK| Router
+  Router -->|ciphertext object| Storage
+  Storage -->|object access| Provider
+  Provider --> Cipher
+  Webmail -->|encrypted object fetch| Storage
+  Cipher -->|ciphertext| Webmail
+  Webmail -->|decrypt in client for supported flow| WASM
+  Router --> DB
+  Outbound --> DB
+  Outbound --> Queue
+  Outbound -->|fetch ciphertext and unwrap delivery grants| Provider
+  Outbound -->|plaintext MIME required at delivery| OutSMTP
+  Admin --> DB
+
+  KeyNote[Inbound X-Wing selection and ordinary Webmail X25519 open have a source-level compatibility question]
+  AttachmentNote[Attachment v2 owner CEK wrap is X25519; X-Wing owner wrap is deferred]
+  MockNote[Admin mock-login and mock WebAuthn gated by IsDevMode / BYOS_DEV_MODE in admin-api/main.go:269-280,306-308]
+  CalDAVNote[CalDAV server-memory MailboxSk unwrap; deterministic non-prod fallback key in caldav.go:412-423]
+  TrackNote[Unauthenticated GET /v1/track/{token} opens fresh pgx.Connect per hit; dev DB fallback URI omitted]
+  KeyNote -. review .-> Crypto
+  KeyNote -. review .-> WASM
+  AttachmentNote -. protocol scope .-> WASM
+  MockNote -. dev-mode gated .-> Admin
+  CalDAVNote -. review .-> API
+  TrackNote -. review .-> API

@@ -1,0 +1,289 @@
+{
+  "project": {
+    "name": "BYOS Project Explorer",
+    "description": "A local visual guide to BYOS applications, services, email flows, storage, security boundaries, and implementation evidence.",
+    "statusSource": "./data/components.json",
+    "subareaCount": 49,
+    "componentCount": 58
+  },
+  "areas": [
+    {
+      "id": "product",
+      "title": "Product & UI",
+      "description": "Applications and user journeys for mailbox users, organizations, administrators, visitors, and support staff.",
+      "status": "IMPLEMENTED_VERIFICATION_STALE",
+      "doc": "product/product.md",
+      "subareas": [
+        "Webmail: inbox, reading, compose, and attachments",
+        "Webmail: search, folders, labels, contacts, and settings",
+        "Webmail: Calendar, Notes, and offline-related behavior",
+        "Control Panel: onboarding, domains, mailbox and member administration",
+        "Control Panel: storage, billing, and security",
+        "Public product, pricing, and information pages",
+        "Support CRM and privileged administration",
+        "Responsive patterns, design evidence, and accessibility"
+      ],
+      "components": [
+        "webmail",
+        "control-plane",
+        "public-site",
+        "support-crm",
+        "billing",
+        "webmail-calendar-notes",
+        "webmail-settings",
+        "control-onboarding",
+        "control-org-admin",
+        "product-design-system"
+      ],
+      "diagrams": [
+        "06-product-functionality.mmd",
+        "02-service-architecture.mmd"
+      ]
+    },
+    {
+      "id": "infrastructure",
+      "title": "Infrastructure",
+      "description": "Local platform services, databases, object storage, SMTP components, and developer tooling.",
+      "status": "IMPLEMENTED_VERIFICATION_STALE",
+      "doc": "infrastructure/infrastructure.md",
+      "subareas": [
+        "Compose services, profiles, ports, and networks",
+        "API and application service containers",
+        "SMTP transport, filtering, and local mail sink",
+        "Crypto, storage, and outbound workers",
+        "PostgreSQL, migrations, Redis, and MinIO",
+        "Volumes, backup, and recovery",
+        "Configuration, secrets, health, and diagnostics",
+        "Deployment descriptors and production boundary"
+      ],
+      "components": [
+        "compose",
+        "api-services",
+        "mail-stack",
+        "crypto-worker",
+        "storage-worker-identity",
+        "outbound-worker",
+        "postgres",
+        "redis",
+        "minio",
+        "migration-tool",
+        "backup-recovery",
+        "byos-bridge"
+      ],
+      "diagrams": [
+        "02-service-architecture.mmd",
+        "03-email-processing.mmd"
+      ]
+    },
+    {
+      "id": "security",
+      "title": "Security & Cryptography",
+      "description": "Identity, authorization, mailbox key ownership, cryptographic processing, and browser/API security controls.",
+      "status": "IMPLEMENTED_VERIFICATION_STALE",
+      "doc": "security/security.md",
+      "subareas": [
+        "Security architecture and trust boundaries",
+        "Authentication, sessions, MFA, and recovery",
+        "Authorization, tenant isolation, and privileged operations",
+        "Private mailbox ownership and key hierarchy",
+        "Cryptographic algorithms and versioned protocols",
+        "Message, attachment, and SMTP plaintext flows",
+        "Internal service identity and storage capabilities",
+        "Historical evidence, legacy remnants, and open questions"
+      ],
+      "components": [
+        "identity",
+        "authorization",
+        "private-mailbox-keys",
+        "crypto-core",
+        "message-crypto-flows",
+        "attachment-crypto",
+        "browser-security",
+        "service-trust-boundaries",
+        "legacy-org-recovery",
+        "storage-worker-identity",
+        "calendar-feed-proxy"
+      ],
+      "diagrams": [
+        "04-security-crypto.mmd",
+        "05-storage.mmd"
+      ]
+    },
+    {
+      "id": "email",
+      "title": "Email Functionality",
+      "description": "Inbound/outbound processing and message, attachment, organization, and delivery capabilities.",
+      "status": "IMPLEMENTED_VERIFICATION_STALE",
+      "doc": "email/email.md",
+      "subareas": [
+        "Inbound SMTP and filtering",
+        "Recipient, domain, alias, and message routing",
+        "Outbound queue and SMTP delivery",
+        "MIME, attachments, and message retrieval",
+        "Search, folders, labels, contacts, and threads",
+        "Delivery reliability and error handling"
+      ],
+      "components": [
+        "inbound-bridge",
+        "mail-router",
+        "outbound-worker",
+        "message-api",
+        "html-rendering",
+        "email-quality",
+        "caldav"
+      ],
+      "diagrams": [
+        "03-email-processing.mmd",
+        "02-service-architecture.mmd"
+      ]
+    },
+    {
+      "id": "storage",
+      "title": "Data & Storage",
+      "description": "Mailbox-to-provider assignments, worker operations, object encryption, database identity, and recovery.",
+      "status": "PARTIALLY_IMPLEMENTED",
+      "doc": "storage/storage.md",
+      "subareas": [
+        "Mailbox assignment and storage routing",
+        "Individual and organization-shared storage",
+        "S3-compatible providers and MinIO",
+        "Google Drive and its local mock",
+        "Object encryption and provider capability checks",
+        "Database migrations, backup, and restore"
+      ],
+      "components": [
+        "storage-routing",
+        "storage-worker-identity",
+        "s3-storage",
+        "google-drive",
+        "storage-encryption",
+        "backup-restore",
+        "byos-export"
+      ],
+      "diagrams": [
+        "05-storage.mmd",
+        "04-security-crypto.mmd"
+      ]
+    },
+    {
+      "id": "testing",
+      "title": "Testing & Quality",
+      "description": "Unit, integration, browser, security, accessibility, failure, and release evidence.",
+      "status": "IMPLEMENTED_VERIFICATION_STALE",
+      "doc": "testing/testing.md",
+      "subareas": [
+        "Go service tests",
+        "Rust and cryptographic tests",
+        "Webmail and control-panel tests",
+        "Browser and end-to-end testing",
+        "Accessibility, security, and failure testing",
+        "Release acceptance and evidence"
+      ],
+      "components": [
+        "go-tests",
+        "rust-tests",
+        "webmail-tests",
+        "browser-tests",
+        "security-tests",
+        "release-acceptance",
+        "control-plane-tests"
+      ],
+      "diagrams": [
+        "07-status-map.mmd",
+        "02-service-architecture.mmd"
+      ]
+    },
+    {
+      "id": "deployment",
+      "title": "Deployment & Business Readiness",
+      "description": "Local launch paths and separate production, provider, deliverability, monitoring, and operational requirements.",
+      "status": "PARTIALLY_IMPLEMENTED",
+      "doc": "deployment/deployment.md",
+      "subareas": [
+        "Local startup and configuration",
+        "DNS and mail authentication",
+        "Billing and payments",
+        "OAuth and external credentials",
+        "Production deployment and secrets",
+        "Monitoring, logging, and incident response",
+        "Backup, restore, and customer operations"
+      ],
+      "components": [
+        "local-launch",
+        "dns",
+        "billing-provider",
+        "oauth-provider",
+        "production-platform",
+        "monitoring",
+        "operations"
+      ],
+      "diagrams": [
+        "02-service-architecture.mmd",
+        "03-email-processing.mmd",
+        "05-storage.mmd"
+      ]
+    }
+  ],
+  "relationships": [
+    [
+      "product",
+      "infrastructure",
+      "Applications call platform services"
+    ],
+    [
+      "product",
+      "email",
+      "Webmail exposes mail workflows"
+    ],
+    [
+      "infrastructure",
+      "email",
+      "Mail services process messages"
+    ],
+    [
+      "email",
+      "security",
+      "Message paths use crypto and authorization"
+    ],
+    [
+      "email",
+      "storage",
+      "Mail content uses mailbox storage routes"
+    ],
+    [
+      "infrastructure",
+      "storage",
+      "Database and object services support storage"
+    ],
+    [
+      "testing",
+      "product",
+      "Evidence covers product surfaces"
+    ],
+    [
+      "testing",
+      "infrastructure",
+      "Evidence covers services"
+    ],
+    [
+      "testing",
+      "security",
+      "Evidence covers security boundaries"
+    ],
+    [
+      "deployment",
+      "infrastructure",
+      "Local and production runtime"
+    ],
+    [
+      "deployment",
+      "email",
+      "DNS and delivery operations"
+    ],
+    [
+      "deployment",
+      "storage",
+      "Provider and recovery operations"
+    ]
+  ]
+}

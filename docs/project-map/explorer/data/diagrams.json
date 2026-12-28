@@ -1,0 +1,44 @@
+[
+  {
+    "id": "project-map",
+    "title": "Complete BYOS project map",
+    "file": "01-project-map.mmd",
+    "description": "Seven major areas and their documented relationships."
+  },
+  {
+    "id": "service-architecture",
+    "title": "Application and service architecture",
+    "file": "02-service-architecture.mmd",
+    "description": "Compose-configured browser apps, APIs, mail/storage/crypto workers, databases and optional local mail profile; source topology only."
+  },
+  {
+    "id": "email-processing",
+    "title": "Email processing",
+    "file": "03-email-processing.mmd",
+    "description": "Inbound processing, mailbox access, and outbound SMTP paths."
+  },
+  {
+    "id": "security-crypto",
+    "title": "Security and cryptography",
+    "file": "04-security-crypto.mmd",
+    "description": "Client/API trust, inbound plaintext, worker crypto, encrypted storage, outbound SMTP plaintext, and source-level compatibility notes."
+  },
+  {
+    "id": "storage",
+    "title": "Storage architecture",
+    "file": "05-storage.mmd",
+    "description": "Mailbox assignment, storage worker, database role, and providers."
+  },
+  {
+    "id": "product-functionality",
+    "title": "Product functionality",
+    "file": "06-product-functionality.mmd",
+    "description": "Applications and major capabilities documented for each."
+  },
+  {
+    "id": "status-map",
+    "title": "Implementation status",
+    "file": "07-status-map.mmd",
+    "description": "Scoped status classifications and evidence limits."
+  }
+]

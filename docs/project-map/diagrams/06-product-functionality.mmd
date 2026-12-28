@@ -1,0 +1,42 @@
+flowchart TB
+  Visitor[Visitor] --> Public[Public site]
+  Public --> Signup[Signup and login entry]
+  Signup --> Control
+
+  subgraph CustomerProducts[Authenticated customer products]
+    Control[Control Panel]
+    Control --> Onboarding[Registration and onboarding]
+    Control --> Org[Organization overview and settings]
+    Control --> Domains[Domain management]
+    Control --> Mailboxes[Mailbox and member management]
+    Control --> Storage[Storage configuration]
+    Control --> Billing[Seat and billing UI]
+    Control --> Security[Security and recovery]
+
+    Webmail[Webmail]
+    Webmail --> Account[Account and mailbox selection]
+    Webmail --> Mail[Inbox, folders, labels, threads]
+    Mail --> Read[Message reading and attachments]
+    Mail --> Compose[Compose, reply, forward, schedule]
+    Mail --> Search[Search and contacts]
+    Webmail --> MailSettings[Mailbox settings]
+    Webmail --> Calendar[Calendar]
+    Webmail --> Notes[Notes]
+  end
+
+  subgraph Operations[Support and operations]
+    Support[Support CRM]
+    Support --> Tickets[Tickets and replies]
+    Support --> CustomerOps[Organization and account operations]
+    Support --> Queue[Delivery queue operations]
+    Support --> Audit[Audit log inspection]
+  end
+
+  Public -. configured account URLs .-> Control
+  Control --> OrgAPI[Customer API]
+  Mail --> OrgAPI
+  Calendar --> OrgAPI
+  Notes --> OrgAPI
+  Support --> AdminAPI[Admin API]
+  OrgAPI --> Platform[Mail, storage, identity services]
+  AdminAPI --> Platform

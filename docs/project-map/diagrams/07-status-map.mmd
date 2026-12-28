@@ -1,0 +1,24 @@
+flowchart TB
+  Legend["Dual status model (58 records): 41 IMPLEMENTED · 15 PARTIALLY_IMPLEMENTED · 2 NOT_IMPLEMENTED"]
+  Ver["Verification (58 records): 1 CURRENTLY_VERIFIED · 31 SOURCE_CONFIRMED · 19 VERIFICATION_STALE · 4 BLOCKED · 1 HISTORICALLY_VERIFIED · 0 NOT_VERIFIED · 2 NOT_APPLICABLE"]
+  Product["Product surfaces: webmail IMPLEMENTED/VERIFICATION_STALE (F-001 scoped); control-onboarding PARTIALLY_IMPLEMENTED"]
+  Email["Email pipeline: mail-router & message-api PARTIALLY_IMPLEMENTED (F-001); caldav IMPLEMENTED/SOURCE_CONFIRMED"]
+  Security["Security & crypto: calendar-feed-proxy, F-001, F-002, CalDAV SK & tracking notes tracked"]
+  Storage["Storage: storage-routing, google-drive, storage-encryption, byos-export PARTIALLY_IMPLEMENTED"]
+  DbId["storage-worker-identity (DB login / mig 077): PARTIALLY_IMPLEMENTED / BLOCKED (provisioning)"]
+  CapId["storage-worker capability verification (public-key-only): IMPLEMENTED / SOURCE_CONFIRMED (offline tests)"]
+  Billing["billing-provider: NOT_IMPLEMENTED / NOT_APPLICABLE"]
+  OAuth["oauth-provider: PARTIALLY_IMPLEMENTED / BLOCKED (external creds)"]
+  Platform["production-platform: NOT_IMPLEMENTED / NOT_APPLICABLE"]
+  Tests["Tests: rust-tests CURRENTLY_VERIFIED (224 PASS / 222 unique @ HEAD 863b246f); webmail-tests & control-plane-tests VERIFICATION_STALE"]
+  Legend --> Ver
+  Ver --> Product
+  Ver --> Email
+  Ver --> Security
+  Ver --> Storage
+  Ver --> DbId
+  Ver --> CapId
+  Ver --> Billing
+  Ver --> OAuth
+  Ver --> Platform
+  Ver --> Tests

@@ -1,0 +1,27 @@
+﻿flowchart LR
+  Org[Organization storage connection]
+  Mailbox[Mailbox]
+  Mapping[(mailbox_storage explicit assignment)]
+  Connection[(storage_connections provider config)]
+  API[API validates/configures assignment]
+  Worker[Storage Worker route lookup and fail-closed checks]
+  S3[S3-compatible / local MinIO]
+  Drive[Google Drive adapter]
+  Mock[Mock Drive adapter]
+  Payload[Encrypted object payload]
+  DBRole[(PostgreSQL worker role: narrow routing reads)]
+  Org --> Connection
+  Mailbox --> Mapping
+  Mapping --> Connection
+  API --> Mapping
+  API --> Connection
+  Worker --> Mapping
+  Worker --> Connection
+  Worker --> DBRole
+  Worker --> S3
+  Worker --> Drive
+  Worker --> Mock
+  Worker --> Payload
+  Payload --> S3
+  Payload --> Drive
+  Payload --> Mock

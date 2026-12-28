@@ -1,0 +1,816 @@
+﻿{
+    "schemaVersion":  1,
+    "createdBeforeTests":  true,
+    "testsRun":  false,
+    "items":  [
+                  {
+                      "id":  "compose",
+                      "risk":  "HIGH",
+                      "method":  "Read Compose definitions, resolve references and inspect profile/network/port/volume declarations without contacting the Docker daemon.",
+                      "prerequisites":  [
+                                            "Read-only source review"
+                                        ],
+                      "dataImpact":  "None for static inspection; starting any profile is excluded until isolated-target approval.",
+                      "dependencies":  [
+                                           "local-launch",
+                                           "postgres",
+                                           "redis",
+                                           "minio",
+                                           "mail-stack"
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Service graph, profiles, ports, networks, mounts and health checks are described from current YAML."
+                                             ],
+                      "gate":  "STATIC_ONLY",
+                      "capability":  "Docker Compose",
+                      "expectedBehavior":  "Canonical local Compose topology: core data services, apps and workers, with a separate optional mail profile.",
+                      "implementationEvidence":  [
+                                                     "infra/docker-compose.yml"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "docs/project-map/infrastructure/local-development.md",
+                                                 "docs/project-map/infrastructure/architecture.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute: read-only source/document inspection only."
+                  },
+                  {
+                      "id":  "postgres",
+                      "risk":  "HIGH",
+                      "method":  "Inspect Compose config, migrations, database call sites and documentation; do not connect to a running database.",
+                      "prerequisites":  [
+                                            "Compose review"
+                                        ],
+                      "dataImpact":  "No database access or mutation.",
+                      "dependencies":  [
+                                           "compose",
+                                           "migration-tool"
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Declared image/configuration, migration ownership and app dependencies are traced."
+                                             ],
+                      "gate":  "STATIC_ONLY",
+                      "capability":  "PostgreSQL and migrations",
+                      "expectedBehavior":  "PostgreSQL metadata persistence, canonical migration runner, WAL archive volume, and backup integration.",
+                      "implementationEvidence":  [
+                                                     "infra/postgres/migrations",
+                                                     "tools/byos-migrate"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "docs/project-map/infrastructure/data-and-migrations.md",
+                                                 "docs/c692_postgres_controlled_startup_recovery_report.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute: read-only source/document inspection only."
+                  },
+                  {
+                      "id":  "redis",
+                      "risk":  "HIGH",
+                      "method":  "Inspect Compose config and source clients; no daemon query or service start.",
+                      "prerequisites":  [
+                                            "Compose review"
+                                        ],
+                      "dataImpact":  "None.",
+                      "dependencies":  [
+                                           "compose"
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Configured Redis use and health/dependency behavior are documented."
+                                             ],
+                      "gate":  "STATIC_ONLY",
+                      "capability":  "Redis",
+                      "expectedBehavior":  "Operational rate-limit, queue/event, and short-lived coordination state for selected services.",
+                      "implementationEvidence":  [
+                                                     "infra/redis",
+                                                     "infra/docker-compose.yml"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "docs/project-map/infrastructure/data-and-migrations.md",
+                                                 "docs/c692_redis_controlled_startup_recovery_report.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute: read-only source/document inspection only."
+                  },
+                  {
+                      "id":  "minio",
+                      "risk":  "HIGH",
+                      "method":  "Inspect Compose config, storage adapters and docs; no daemon query or service start.",
+                      "prerequisites":  [
+                                            "Compose review"
+                                        ],
+                      "dataImpact":  "None.",
+                      "dependencies":  [
+                                           "compose",
+                                           "s3-storage"
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Local S3-compatible endpoint, credentials source, bucket setup and consumers are traced without printing secrets."
+                                             ],
+                      "gate":  "STATIC_ONLY",
+                      "capability":  "MinIO",
+                      "expectedBehavior":  "Local S3-compatible object provider, initialized bucket, and storage-worker integration.",
+                      "implementationEvidence":  [
+                                                     "infra/minio",
+                                                     "infra/docker-compose.yml"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "docs/project-map/infrastructure/data-and-migrations.md",
+                                                 "docs/c692_mail_stack_and_minio_containment_c6_9_7_9f.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute: read-only source/document inspection only."
+                  },
+                  {
+                      "id":  "mail-stack",
+                      "risk":  "HIGH",
+                      "method":  "Inspect optional Compose profile, mail service configs and application integration points.",
+                      "prerequisites":  [
+                                            "Compose review"
+                                        ],
+                      "dataImpact":  "None.",
+                      "dependencies":  [
+                                           "compose",
+                                           "inbound-bridge",
+                                           "mail-router"
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Mail service topology and local-only exposure are established from source."
+                                             ],
+                      "gate":  "STATIC_ONLY",
+                      "capability":  "Local SMTP services",
+                      "expectedBehavior":  "Optional Postfix relay/submission, Rspamd filtering, inbound bridge, outbound worker, and Mailpit sink.",
+                      "implementationEvidence":  [
+                                                     "infra/postfix",
+                                                     "infra/rspamd",
+                                                     "services/inbound-bridge",
+                                                     "services/outbound-worker"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "docs/project-map/infrastructure/service-inventory.md",
+                                                 "docs/project-map/infrastructure/architecture.md",
+                                                 "docs/c692_mail_stack_and_minio_containment_c6_9_7_9f.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute: read-only source/document inspection only."
+                  },
+                  {
+                      "id":  "migration-tool",
+                      "risk":  "HIGH",
+                      "method":  "Inspect migration files, runner scripts and migration call sites; do not invoke migration commands.",
+                      "prerequisites":  [
+                                            "Migration inventory"
+                                        ],
+                      "dataImpact":  "No DB access or schema mutation.",
+                      "dependencies":  [
+                                           "postgres"
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Ordering, runner, idempotency expectations and current migration head are recorded."
+                                             ],
+                      "gate":  "STATIC_ONLY",
+                      "capability":  "Migration tool",
+                      "expectedBehavior":  "One-shot Compose migration service and canonical SQL migration files for PostgreSQL.",
+                      "implementationEvidence":  [
+                                                     "tools/byos-migrate",
+                                                     "infra/postgres/migrations"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "docs/project-map/infrastructure/data-and-migrations.md",
+                                                 "docs/project-map/infrastructure/local-development.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute: read-only source/document inspection only."
+                  },
+                  {
+                      "id":  "inbound-bridge",
+                      "risk":  "MEDIUM",
+                      "method":  "Trace inbound service source, routes, queue/storage calls, tests and historical docs.",
+                      "prerequisites":  [
+                                            "Static call-path review"
+                                        ],
+                      "dataImpact":  "Static only first; tests reviewed for external/service side effects before any execution.",
+                      "dependencies":  [
+                                           "mail-stack",
+                                           "mail-router",
+                                           "message-api"
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Inbound path and missing integration edges are evidence-backed."
+                                             ],
+                      "gate":  "STATIC_THEN_SAFE_TEST_REVIEW",
+                      "capability":  "Inbound Bridge",
+                      "expectedBehavior":  "Receives inbound mail and coordinates filtering and routing.",
+                      "implementationEvidence":  [
+                                                     "services/inbound-bridge",
+                                                     "infra/docker-compose.yml"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "docs/09-imap-bridge-architecture.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute only after prerequisite source and test-side-effect review; skip if live services or persistent state are required."
+                  },
+                  {
+                      "id":  "mail-router",
+                      "risk":  "MEDIUM",
+                      "method":  "Trace router source, configuration, downstream calls, tests and historical docs.",
+                      "prerequisites":  [
+                                            "Static call-path review"
+                                        ],
+                      "dataImpact":  "Static only first; no live SMTP or service calls.",
+                      "dependencies":  [
+                                           "mail-stack",
+                                           "message-api"
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Routing decisions, delivery boundaries and failure paths are mapped."
+                                             ],
+                      "gate":  "STATIC_THEN_SAFE_TEST_REVIEW",
+                      "capability":  "Mail Router",
+                      "expectedBehavior":  "Resolves recipient and mailbox policy and coordinates inbound processing.",
+                      "implementationEvidence":  [
+                                                     "services/mail-router"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "docs/email_pipeline_integrity_release_c6_report.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute only after prerequisite source and test-side-effect review; skip if live services or persistent state are required."
+                  },
+                  {
+                      "id":  "message-api",
+                      "risk":  "MEDIUM",
+                      "method":  "Inspect handlers, authorization, persistence and clients; review targeted tests for mutation/network use.",
+                      "prerequisites":  [
+                                            "Static call-path review"
+                                        ],
+                      "dataImpact":  "Tests only if hermetic and non-mutating outside isolated test state.",
+                      "dependencies":  [
+                                           "postgres",
+                                           "storage-encryption"
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Endpoints and frontend/worker consumers are mapped with authorization evidence."
+                                             ],
+                      "gate":  "STATIC_THEN_SAFE_TEST_REVIEW",
+                      "capability":  "Message API",
+                      "expectedBehavior":  "Message body, folders, labels, attachments, drafts, contacts, threads, and outbound endpoints.",
+                      "implementationEvidence":  [
+                                                     "services/api/main.go",
+                                                     "services/api"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "docs/email_pipeline_integrity_release_c6_report.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute only after prerequisite source and test-side-effect review; skip if live services or persistent state are required."
+                  },
+                  {
+                      "id":  "html-rendering",
+                      "risk":  "LOW",
+                      "method":  "Inspect sanitizer/rendering implementation and run focused pure unit tests if they do not start services or write external state.",
+                      "prerequisites":  [
+                                            "Test command/source review"
+                                        ],
+                      "dataImpact":  "Local test process only.",
+                      "dependencies":  [
+                                           "message-api"
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Rendering boundary and existing security assertions are identified; eligible focused tests have captured output."
+                                             ],
+                      "gate":  "SAFE_TEST_AFTER_REVIEW",
+                      "capability":  "HTML message rendering",
+                      "expectedBehavior":  "Sanitizes and constrains HTML email display in the browser.",
+                      "implementationEvidence":  [
+                                                     "apps/webmail/src/components/ReadingPane.tsx"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "docs/email_html_isolation_release_c1_2_final_closure_report.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute only after prerequisite source and test-side-effect review; skip if live services or persistent state are required."
+                  },
+                  {
+                      "id":  "email-quality",
+                      "risk":  "LOW",
+                      "method":  "Inspect email lint/quality checks and targeted tests; run only deterministic local checks with no service startup.",
+                      "prerequisites":  [
+                                            "Test command/source review"
+                                        ],
+                      "dataImpact":  "Local test process only.",
+                      "dependencies":  [
+                                           "mail-router",
+                                           "release-acceptance"
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Quality checks and their real coverage are listed with raw output for eligible commands."
+                                             ],
+                      "gate":  "SAFE_TEST_AFTER_REVIEW",
+                      "capability":  "Email acceptance evidence",
+                      "expectedBehavior":  "Historical integration and release acceptance records for email behavior.",
+                      "implementationEvidence":  [
+                                                     "tests",
+                                                     "TEST_READY.md"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "TEST_READY.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute only after prerequisite source and test-side-effect review; skip if live services or persistent state are required."
+                  },
+                  {
+                      "id":  "s3-storage",
+                      "risk":  "MEDIUM",
+                      "method":  "Trace S3 adapter and storage-worker routing; inspect tests and endpoint defaults before execution.",
+                      "prerequisites":  [
+                                            "Static call-path review"
+                                        ],
+                      "dataImpact":  "No live bucket access; unit tests only if hermetic.",
+                      "dependencies":  [
+                                           "minio",
+                                           "storage-encryption"
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Provider operations, error handling and actual call sites are mapped."
+                                             ],
+                      "gate":  "SAFE_TEST_AFTER_REVIEW",
+                      "capability":  "S3-compatible provider",
+                      "expectedBehavior":  "Storage worker provider adapter used with MinIO and compatible object stores.",
+                      "implementationEvidence":  [
+                                                     "services/storage-worker",
+                                                     "infra/minio"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "docs/c69_storage_architecture_decision.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute only after prerequisite source and test-side-effect review; skip if live services or persistent state are required."
+                  },
+                  {
+                      "id":  "storage-encryption",
+                      "risk":  "MEDIUM",
+                      "method":  "Review crypto boundary, implementation and tests; run isolated deterministic unit tests only if they do not use credentials or external services.",
+                      "prerequisites":  [
+                                            "Crypto boundary review"
+                                        ],
+                      "dataImpact":  "Synthetic in-memory test data only.",
+                      "dependencies":  [
+                                           "s3-storage"
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Encrypt/decrypt boundaries, key sources and tested failure cases are evidenced without protocol changes."
+                                             ],
+                      "gate":  "SAFE_TEST_AFTER_REVIEW",
+                      "capability":  "Stored object encryption",
+                      "expectedBehavior":  "Encrypts mailbox objects before provider persistence and retrieves them through mailbox paths.",
+                      "implementationEvidence":  [
+                                                     "services/storage-worker",
+                                                     "apps/webmail/src/attachment_crypto.ts"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "docs/c692_storage_crypto_worker_security_remediation_c6_9_7_report.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute only after prerequisite source and test-side-effect review; skip if live services or persistent state are required."
+                  },
+                  {
+                      "id":  "go-tests",
+                      "risk":  "LOW",
+                      "method":  "Inventory Go test packages and inspect side effects; execute only hermetic package tests after static review.",
+                      "prerequisites":  [
+                                            "Per-package side-effect review"
+                                        ],
+                      "dataImpact":  "Local process; service-backed tests excluded absent isolated target approval.",
+                      "dependencies":  [
+
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Eligible command set is explicit and raw output captured; skipped packages are named with reason."
+                                             ],
+                      "gate":  "SAFE_TEST_AFTER_REVIEW",
+                      "capability":  "Go service tests",
+                      "expectedBehavior":  "Unit and handler suites across Go services.",
+                      "implementationEvidence":  [
+                                                     "services"
+                                                 ],
+                      "historicalEvidence":  [
+
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute only after prerequisite source and test-side-effect review; skip if live services or persistent state are required."
+                  },
+                  {
+                      "id":  "rust-tests",
+                      "risk":  "LOW",
+                      "method":  "Inspect Cargo workspace/manifests and test side effects; run only available hermetic Rust tests if toolchain exists.",
+                      "prerequisites":  [
+                                            "Rust toolchain path check",
+                                            "Per-package side-effect review"
+                                        ],
+                      "dataImpact":  "Local process only.",
+                      "dependencies":  [
+
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Toolchain availability and eligible test output or exact blocker are recorded."
+                                             ],
+                      "gate":  "SAFE_TEST_AFTER_REVIEW",
+                      "capability":  "Rust tests",
+                      "expectedBehavior":  "Crypto-core and outbound worker test suites.",
+                      "implementationEvidence":  [
+                                                     "packages/crypto-core/tests",
+                                                     "services/outbound-worker"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "docs/web_app_architecture_and_tooling_audit_report.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute only after prerequisite source and test-side-effect review; skip if live services or persistent state are required."
+                  },
+                  {
+                      "id":  "webmail-tests",
+                      "risk":  "LOW",
+                      "method":  "Inspect package scripts and test code for network/service/browser side effects; run eligible pure tests only.",
+                      "prerequisites":  [
+                                            "Package script review"
+                                        ],
+                      "dataImpact":  "Local process only; no browser login or service mutation.",
+                      "dependencies":  [
+
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Test suites, command coverage and eligible output are reported."
+                                             ],
+                      "gate":  "SAFE_TEST_AFTER_REVIEW",
+                      "capability":  "Webmail tests",
+                      "expectedBehavior":  "Custom runner and Vitest files for webmail logic/components.",
+                      "implementationEvidence":  [
+                                                     "apps/webmail/src"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "TEST_INFRA.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute only after prerequisite source and test-side-effect review; skip if live services or persistent state are required."
+                  },
+                  {
+                      "id":  "browser-tests",
+                      "risk":  "HIGH",
+                      "method":  "Inspect browser test scripts, targets, credentials and artifact paths; do not launch browser or app during this phase.",
+                      "prerequisites":  [
+                                            "Target and account isolation review"
+                                        ],
+                      "dataImpact":  "Potential account/service state and artifacts; requires explicit isolated target approval.",
+                      "dependencies":  [
+                                           "webmail-tests",
+                                           "local-launch"
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Target, account, side effects and required approval are specified before any execution."
+                                             ],
+                      "gate":  "APPROVAL_REQUIRED",
+                      "capability":  "Browser tests",
+                      "expectedBehavior":  "Puppeteer-based scripts for user-facing, viewport, and accessibility checks.",
+                      "implementationEvidence":  [
+                                                     "tests/browser"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "TEST_READY.md",
+                                                 "TEST_INFRA.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Blocked pending explicit approval for an isolated target and account."
+                  },
+                  {
+                      "id":  "security-tests",
+                      "risk":  "MEDIUM",
+                      "method":  "Inspect security test commands and fixtures; run only isolated static/unit checks after reviewing scope.",
+                      "prerequisites":  [
+                                            "Test command/source review"
+                                        ],
+                      "dataImpact":  "No live targets; dynamic scans require separate approval.",
+                      "dependencies":  [
+
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Security assertions and boundaries are mapped; dynamic target tests remain gated."
+                                             ],
+                      "gate":  "SAFE_TEST_AFTER_REVIEW",
+                      "capability":  "Security and failure tests",
+                      "expectedBehavior":  "Authorization, crypto, storage isolation, and controlled failure cases.",
+                      "implementationEvidence":  [
+                                                     "services",
+                                                     "packages/crypto-core/tests",
+                                                     "tools/storage_worker_db_identity_verify.sql"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "docs/c692_residual_security_findings_matrix_c6_9_6.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute only after prerequisite source and test-side-effect review; skip if live services or persistent state are required."
+                  },
+                  {
+                      "id":  "release-acceptance",
+                      "risk":  "HIGH",
+                      "method":  "Inspect acceptance criteria and evidence; do not invoke aggregate release target until every constituent command/data effect is known.",
+                      "prerequisites":  [
+                                            "Component test inventory"
+                                        ],
+                      "dataImpact":  "Potentially broad service and browser effects.",
+                      "dependencies":  [
+                                           "go-tests",
+                                           "rust-tests",
+                                           "webmail-tests",
+                                           "browser-tests",
+                                           "security-tests",
+                                           "local-launch"
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "A command-by-command safe subset and excluded checks are recorded."
+                                             ],
+                      "gate":  "APPROVAL_REQUIRED_FOR_INTEGRATED_RUN",
+                      "capability":  "Release acceptance",
+                      "expectedBehavior":  "Historical release reports and acceptance matrices for scoped product and service checks.",
+                      "implementationEvidence":  [
+                                                     "docs",
+                                                     "tests"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "TEST_READY.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Blocked pending command-by-command impact review and explicit approval for integrated execution."
+                  },
+                  {
+                      "id":  "local-launch",
+                      "risk":  "HIGH",
+                      "method":  "Read launch scripts/docs and resolve required services/config statically; do not start anything.",
+                      "prerequisites":  [
+                                            "Compose review"
+                                        ],
+                      "dataImpact":  "Starting may mutate local services and DB state; excluded absent explicit target approval.",
+                      "dependencies":  [
+                                           "compose",
+                                           "postgres",
+                                           "redis",
+                                           "minio",
+                                           "mail-stack"
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Documented startup sequence, prerequisites and health checks are traced."
+                                             ],
+                      "gate":  "STATIC_ONLY",
+                      "capability":  "Local launch",
+                      "expectedBehavior":  "Local Compose and scripts for starting development services.",
+                      "implementationEvidence":  [
+                                                     "scripts",
+                                                     "infra/docker-compose.yml",
+                                                     "docs/05-local-dev-start.md"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "docs/05-local-dev-start.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute: read-only source/document inspection only."
+                  },
+                  {
+                      "id":  "dns",
+                      "risk":  "HIGH",
+                      "method":  "Inspect DNS code/docs and identify external calls; no DNS writes or provider access.",
+                      "prerequisites":  [
+                                            "Static source review"
+                                        ],
+                      "dataImpact":  "None for source review; live DNS mutation excluded.",
+                      "dependencies":  [
+
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Local mockability and production-only provider requirements are documented."
+                                             ],
+                      "gate":  "STATIC_ONLY",
+                      "capability":  "DNS and mail authentication",
+                      "expectedBehavior":  "Domain ownership and production mail authentication require customer DNS records.",
+                      "implementationEvidence":  [
+                                                     "services/api"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "docs/00-system-architecture.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute: read-only source/document inspection only."
+                  },
+                  {
+                      "id":  "oauth-provider",
+                      "risk":  "HIGH",
+                      "method":  "Inspect OAuth integration boundaries, config key names only, callback handlers and mocks; never read secret values or call providers.",
+                      "prerequisites":  [
+                                            "Static source review"
+                                        ],
+                      "dataImpact":  "No credentials or external provider access.",
+                      "dependencies":  [
+
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Mock versus real-provider coverage and callback/security boundaries are documented."
+                                             ],
+                      "gate":  "STATIC_ONLY",
+                      "capability":  "Live OAuth configuration",
+                      "expectedBehavior":  "Google Drive OAuth code exists; live client configuration and integration are not established.",
+                      "implementationEvidence":  [
+                                                     "services/api/storage.go"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "docs/c69_storage_architecture_decision.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute: read-only source/document inspection only."
+                  },
+                  {
+                      "id":  "production-platform",
+                      "risk":  "HIGH",
+                      "method":  "Inspect deployment manifests and infrastructure docs without connecting to cloud accounts or reading secrets.",
+                      "prerequisites":  [
+                                            "Static source review"
+                                        ],
+                      "dataImpact":  "None.",
+                      "dependencies":  [
+                                           "dns",
+                                           "monitoring",
+                                           "operations"
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Production-only dependencies and unimplemented infrastructure are separated from local requirements."
+                                             ],
+                      "gate":  "STATIC_ONLY",
+                      "capability":  "Production platform",
+                      "expectedBehavior":  "Production cloud target and runtime are not established in this map.",
+                      "implementationEvidence":  [
+                                                     "infra"
+                                                 ],
+                      "historicalEvidence":  [
+
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute: read-only source/document inspection only."
+                  },
+                  {
+                      "id":  "monitoring",
+                      "risk":  "HIGH",
+                      "method":  "Inspect observability config and code; no external telemetry or production endpoint access.",
+                      "prerequisites":  [
+                                            "Static source review"
+                                        ],
+                      "dataImpact":  "None.",
+                      "dependencies":  [
+                                           "production-platform",
+                                           "operations"
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Implemented signals, privacy exposure and operational gaps are mapped."
+                                             ],
+                      "gate":  "STATIC_ONLY",
+                      "capability":  "Monitoring and operations",
+                      "expectedBehavior":  "Production alerting, telemetry, incident response, and SLO ownership are not established.",
+                      "implementationEvidence":  [
+                                                     "infra",
+                                                     "services"
+                                                 ],
+                      "historicalEvidence":  [
+
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute: read-only source/document inspection only."
+                  },
+                  {
+                      "id":  "operations",
+                      "risk":  "HIGH",
+                      "method":  "Inspect runbooks, backup/restore scripts and shutdown behavior; do not run backup, restore, or service lifecycle commands.",
+                      "prerequisites":  [
+                                            "Static source review"
+                                        ],
+                      "dataImpact":  "Potential destructive service/data impact if executed; source-only during audit.",
+                      "dependencies":  [
+                                           "production-platform",
+                                           "monitoring",
+                                           "backup-restore"
+                                       ],
+                      "acceptanceCriteria":  [
+                                                 "Operational procedures and evidence gaps are listed; execution remains gated."
+                                             ],
+                      "gate":  "STATIC_ONLY",
+                      "capability":  "Customer and delivery operations",
+                      "expectedBehavior":  "Support, abuse, deliverability, recovery, and customer operations.",
+                      "implementationEvidence":  [
+                                                     "apps/support-crm",
+                                                     "services/outbound-worker",
+                                                     "tools/byos-backup"
+                                                 ],
+                      "historicalEvidence":  [
+                                                 "docs/support_platform_phase_01_completion_report.md"
+                                             ],
+                      "failureCriteria":  [
+                                              "Fail if inspected current source does not support the stated behavior or reachable application flow.",
+                                              "Fail if an eligible test produces a reproducible assertion or runtime error.",
+                                              "Classify environmental inability separately from an implementation failure."
+                                          ],
+                      "executionDecision":  "Safe to execute: read-only source/document inspection only."
+                  }
+              ]
+}

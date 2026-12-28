@@ -1,0 +1,1122 @@
+{
+  "schemaVersion": 1,
+  "investigationDate": "2026-12-28",
+  "sourceOfStatus": "Explorer data/components.json updated only after item-specific static review; status outcomes retain the six vocabulary values.",
+  "counts": {
+    "originalUnknownItems": 25,
+    "investigated": 25,
+    "remainingUnknown": 0,
+    "testCasesPassed": 992,
+    "testCasesFailed": 0,
+    "totalRecordedRuns": 11,
+    "subtestsPassed": 103,
+    "testsSkipped": 1,
+    "historicalRunsIndexed": 6
+  },
+  "results": [
+    {
+      "componentId": "compose",
+      "displayName": "Docker Compose",
+      "areaId": "infrastructure",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "IMPLEMENTED_VERIFICATION_STALE",
+      "investigationDate": "2026-12-28",
+      "verificationDate": null,
+      "sourceReferences": [
+        "infra/docker-compose.yml"
+      ],
+      "historicalReportReferences": [
+        "docs/project-map/infrastructure/local-development.md",
+        "docs/project-map/infrastructure/architecture.md"
+      ],
+      "verificationMethod": [
+        "static"
+      ],
+      "testRunIds": [],
+      "testState": "NOT_EXECUTED",
+      "classificationReason": "Compose defines infrastructure, service profiles, local images/builds and declared volumes; no daemon or service lifecycle operation was used.",
+      "limitations": [
+        "No current runtime test was run for this item."
+      ],
+      "blockers": [],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "postgres",
+      "displayName": "PostgreSQL and migrations",
+      "areaId": "infrastructure",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "IMPLEMENTED_VERIFICATION_STALE",
+      "investigationDate": "2026-12-28",
+      "verificationDate": null,
+      "sourceReferences": [
+        "infra/postgres/migrations",
+        "tools/byos-migrate"
+      ],
+      "historicalReportReferences": [
+        "docs/project-map/infrastructure/data-and-migrations.md",
+        "docs/c692_postgres_controlled_startup_recovery_report.md"
+      ],
+      "verificationMethod": [
+        "static"
+      ],
+      "testRunIds": [],
+      "testState": "NOT_EXECUTED",
+      "classificationReason": "Migration files and a dedicated migration runner exist. C6.9.7.15 contains historical isolated identity evidence, not a current full-stack database run.",
+      "limitations": [
+        "No current runtime test was run for this item."
+      ],
+      "blockers": [],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "redis",
+      "displayName": "Redis",
+      "areaId": "infrastructure",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "IMPLEMENTED_VERIFICATION_STALE",
+      "investigationDate": "2026-12-28",
+      "verificationDate": null,
+      "sourceReferences": [
+        "infra/redis",
+        "infra/docker-compose.yml"
+      ],
+      "historicalReportReferences": [
+        "docs/project-map/infrastructure/data-and-migrations.md",
+        "docs/c692_redis_controlled_startup_recovery_report.md"
+      ],
+      "verificationMethod": [
+        "static"
+      ],
+      "testRunIds": [],
+      "testState": "NOT_EXECUTED",
+      "classificationReason": "Compose and client/configuration sources exist. Historical Redis recovery evidence exists; current daemon state was not inspected.",
+      "limitations": [
+        "No current runtime test was run for this item."
+      ],
+      "blockers": [],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "minio",
+      "displayName": "MinIO",
+      "areaId": "infrastructure",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "IMPLEMENTED_VERIFICATION_STALE",
+      "investigationDate": "2026-12-28",
+      "verificationDate": null,
+      "sourceReferences": [
+        "infra/minio",
+        "infra/docker-compose.yml"
+      ],
+      "historicalReportReferences": [
+        "docs/project-map/infrastructure/data-and-migrations.md",
+        "docs/c692_mail_stack_and_minio_containment_c6_9_7_9f.md"
+      ],
+      "verificationMethod": [
+        "static"
+      ],
+      "testRunIds": [],
+      "testState": "NOT_EXECUTED",
+      "classificationReason": "Compose, initialization, adapter and test sources exist. No current provider round trip was run.",
+      "limitations": [
+        "No current runtime test was run for this item."
+      ],
+      "blockers": [],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "mail-stack",
+      "displayName": "Local SMTP services",
+      "areaId": "infrastructure",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "IMPLEMENTED_VERIFICATION_STALE",
+      "investigationDate": "2026-12-28",
+      "verificationDate": null,
+      "sourceReferences": [
+        "infra/postfix",
+        "infra/rspamd",
+        "services/inbound-bridge",
+        "services/outbound-worker"
+      ],
+      "historicalReportReferences": [
+        "docs/project-map/infrastructure/service-inventory.md",
+        "docs/project-map/infrastructure/architecture.md",
+        "docs/c692_mail_stack_and_minio_containment_c6_9_7_9f.md"
+      ],
+      "verificationMethod": [
+        "static"
+      ],
+      "testRunIds": [],
+      "testState": "NOT_EXECUTED",
+      "classificationReason": "Optional local SMTP/filtering services and application integrations exist. No SMTP round trip was run in this audit.",
+      "limitations": [
+        "No current runtime test was run for this item."
+      ],
+      "blockers": [],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "migration-tool",
+      "displayName": "Migration tool",
+      "areaId": "infrastructure",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "IMPLEMENTED_VERIFICATION_STALE",
+      "investigationDate": "2026-12-28",
+      "verificationDate": null,
+      "sourceReferences": [
+        "tools/byos-migrate",
+        "infra/postgres/migrations"
+      ],
+      "historicalReportReferences": [
+        "docs/project-map/infrastructure/data-and-migrations.md",
+        "docs/project-map/infrastructure/local-development.md"
+      ],
+      "verificationMethod": [
+        "static"
+      ],
+      "testRunIds": [],
+      "testState": "NOT_EXECUTED",
+      "classificationReason": "Migration runner and ordered SQL files exist. No migration was invoked against any database.",
+      "limitations": [
+        "No current runtime test was run for this item."
+      ],
+      "blockers": [],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "inbound-bridge",
+      "displayName": "Inbound Bridge",
+      "areaId": "email",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "IMPLEMENTED_VERIFICATION_STALE",
+      "investigationDate": "2026-12-28",
+      "verificationDate": "2026-12-28",
+      "sourceReferences": [
+        "services/inbound-bridge",
+        "infra/docker-compose.yml"
+      ],
+      "historicalReportReferences": [
+        "docs/09-imap-bridge-architecture.md"
+      ],
+      "verificationMethod": [
+        "static",
+        "unit"
+      ],
+      "testRunIds": [
+        "GO-INBOUND-01"
+      ],
+      "testState": "EXECUTED",
+      "classificationReason": "SMTP bridge, recipient verification and router calls exist. One pure address-normalization unit test ran; no SMTP/service integration ran.",
+      "limitations": [
+        "Targeted or unit-only evidence; this does not establish end-to-end service behavior."
+      ],
+      "blockers": [],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "mail-router",
+      "displayName": "Mail Router",
+      "areaId": "email",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "PARTIALLY_IMPLEMENTED",
+      "investigationDate": "2026-12-28",
+      "verificationDate": "2026-12-28",
+      "sourceReferences": [
+        "services/mail-router"
+      ],
+      "historicalReportReferences": [
+        "docs/email_pipeline_integrity_release_c6_report.md"
+      ],
+      "verificationMethod": [
+        "static",
+        "unit"
+      ],
+      "testRunIds": [
+        "GO-ROUTER-01"
+      ],
+      "testState": "EXECUTED",
+      "classificationReason": "Inbound routing and worker calls exist, but the ordinary X-Wing wrapped-message flow reaches an X25519-only Webmail opener when the mailbox X-Wing public key is supplied. See F-001.",
+      "limitations": [
+        "Ordinary stored inbound X-Wing compatibility remains unresolved at runtime; see F-001."
+      ],
+      "blockers": [],
+      "relatedFindings": [
+        "F-001"
+      ]
+    },
+    {
+      "componentId": "message-api",
+      "displayName": "Message API",
+      "areaId": "email",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "PARTIALLY_IMPLEMENTED",
+      "investigationDate": "2026-12-28",
+      "verificationDate": null,
+      "sourceReferences": [
+        "services/api/main.go",
+        "services/api"
+      ],
+      "historicalReportReferences": [
+        "docs/email_pipeline_integrity_release_c6_report.md"
+      ],
+      "verificationMethod": [
+        "static"
+      ],
+      "testRunIds": [],
+      "testState": "NOT_EXECUTED",
+      "classificationReason": "Message endpoints and body retrieval exist, but ordinary non-empty X-Wing wrapped keys are returned through the generic body fields without algorithm-aware client dispatch. See F-001.",
+      "limitations": [
+        "Ordinary stored inbound X-Wing compatibility remains unresolved at runtime; see F-001."
+      ],
+      "blockers": [],
+      "relatedFindings": [
+        "F-001"
+      ]
+    },
+    {
+      "componentId": "html-rendering",
+      "displayName": "HTML message rendering",
+      "areaId": "email",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "IMPLEMENTED_VERIFICATION_STALE",
+      "investigationDate": "2026-12-28",
+      "verificationDate": null,
+      "sourceReferences": [
+        "apps/webmail/src/components/ReadingPane.tsx"
+      ],
+      "historicalReportReferences": [
+        "docs/email_html_isolation_release_c1_2_final_closure_report.md"
+      ],
+      "verificationMethod": [
+        "static"
+      ],
+      "testRunIds": [],
+      "testState": "NOT_EXECUTED",
+      "classificationReason": "Rendering and sanitizer sources exist; unit coverage ran for the Webmail package, but the historical real-browser HTML isolation journey was not rerun.",
+      "limitations": [
+        "No current runtime test was run for this item."
+      ],
+      "blockers": [],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "email-quality",
+      "displayName": "Email acceptance evidence",
+      "areaId": "email",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "IMPLEMENTED_VERIFICATION_STALE",
+      "investigationDate": "2026-12-28",
+      "verificationDate": null,
+      "sourceReferences": [
+        "tests",
+        "TEST_READY.md"
+      ],
+      "historicalReportReferences": [
+        "TEST_READY.md"
+      ],
+      "verificationMethod": [
+        "static"
+      ],
+      "testRunIds": [],
+      "testState": "NOT_EXECUTED",
+      "classificationReason": "Historical email acceptance reports and current pipeline tests exist; no current SMTP-to-mailbox acceptance journey was run.",
+      "limitations": [
+        "No current runtime test was run for this item."
+      ],
+      "blockers": [],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "s3-storage",
+      "displayName": "S3-compatible provider",
+      "areaId": "storage",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "IMPLEMENTED_VERIFICATION_STALE",
+      "investigationDate": "2026-12-28",
+      "verificationDate": null,
+      "sourceReferences": [
+        "services/storage-worker",
+        "infra/minio"
+      ],
+      "historicalReportReferences": [
+        "docs/c69_storage_architecture_decision.md"
+      ],
+      "verificationMethod": [
+        "static"
+      ],
+      "testRunIds": [],
+      "testState": "NOT_EXECUTED",
+      "classificationReason": "S3 adapter and storage-worker route tests exist, including prior C6.9.7.13 evidence. No live provider was contacted in this audit.",
+      "limitations": [
+        "No current runtime test was run for this item."
+      ],
+      "blockers": [],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "storage-encryption",
+      "displayName": "Stored object encryption",
+      "areaId": "storage",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "PARTIALLY_IMPLEMENTED",
+      "investigationDate": "2026-12-28",
+      "verificationDate": "2026-12-28",
+      "sourceReferences": [
+        "services/storage-worker",
+        "apps/webmail/src/attachment_crypto.ts"
+      ],
+      "historicalReportReferences": [
+        "docs/c692_storage_crypto_worker_security_remediation_c6_9_7_report.md"
+      ],
+      "verificationMethod": [
+        "static",
+        "unit"
+      ],
+      "testRunIds": [
+        "WEB-UNIT-01"
+      ],
+      "testState": "EXECUTED",
+      "classificationReason": "Synthetic Webmail crypto tests ran, but they do not cover the ordinary stored inbound X-Wing wrapper mismatch documented in F-001.",
+      "limitations": [
+        "Ordinary stored inbound X-Wing compatibility remains unresolved at runtime; see F-001."
+      ],
+      "blockers": [],
+      "relatedFindings": [
+        "F-001"
+      ]
+    },
+    {
+      "componentId": "go-tests",
+      "displayName": "Go service tests",
+      "areaId": "testing",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "IMPLEMENTED_VERIFICATION_STALE",
+      "investigationDate": "2026-12-28",
+      "verificationDate": "2026-12-28",
+      "sourceReferences": [
+        "services"
+      ],
+      "historicalReportReferences": [],
+      "verificationMethod": [
+        "static",
+        "unit"
+      ],
+      "testRunIds": [
+        "GO-INBOUND-01",
+        "GO-ROUTER-01",
+        "GO-DNS-01"
+      ],
+      "testState": "EXECUTED",
+      "classificationReason": "Go test sources exist across the repository. Three targeted pure unit tests ran; this was not a full Go suite run.",
+      "limitations": [
+        "Targeted or unit-only evidence; this does not establish end-to-end service behavior."
+      ],
+      "blockers": [],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "rust-tests",
+      "displayName": "Rust tests",
+      "areaId": "testing",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "COMPLETED_AND_VERIFIED",
+      "investigationDate": "2026-12-28",
+      "verificationDate": "2026-12-28",
+      "sourceReferences": [
+        "crypto-core",
+        "packages/crypto-core",
+        "services/outbound-worker"
+      ],
+      "historicalReportReferences": [
+        "docs/web_app_architecture_and_tooling_audit_report.md",
+        "docs/project-map/verification/RUST_TEST_SUITE_COMPLETION_REPORT.md"
+      ],
+      "verificationMethod": [
+        "unit",
+        "integration"
+      ],
+      "testRunIds": [
+        "RUST-CRYPTO-ROOT-01",
+        "RUST-CRYPTO-PKG-01",
+        "RUST-OUTBOUND-UNIT-01",
+        "RUST-OUTBOUND-PG-01"
+      ],
+      "testState": "EXECUTED",
+      "classificationReason": "All 3 Rust crates executed via Docker rustlang/rust:nightly-slim (--locked --offline) @ HEAD 863b246f: 224 passed / 222 unique (0 failed, 0 ignored, 0 skipped), including 38 ephemeral PostgreSQL 16 integration tests.",
+      "limitations": [
+        "cargo fmt --check unavailable in cached rustlang/rust:nightly-slim image (no rustfmt component).",
+        "packages/crypto-core/src/bin/crypto-client.rs has 0 unit tests.",
+        "Cargo.toml aliases byos-native-crypto-worker and native-crypto-worker to the same binary source (2 tests counted twice in 224 total; 222 unique)."
+      ],
+      "blockers": [],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "webmail-tests",
+      "displayName": "Webmail tests",
+      "areaId": "testing",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "IMPLEMENTED_VERIFICATION_STALE",
+      "investigationDate": "2026-12-28",
+      "verificationDate": "2026-12-28",
+      "sourceReferences": [
+        "apps/webmail/src"
+      ],
+      "historicalReportReferences": [
+        "TEST_INFRA.md"
+      ],
+      "verificationMethod": [
+        "unit"
+      ],
+      "testRunIds": [
+        "WEB-UNIT-01"
+      ],
+      "testState": "EXECUTED",
+      "classificationReason": "Legacy runner (apps/webmail/src/run_test.node.js, 72 modules) executed 735 checks with 0 failures (WEB-UNIT-01). However, 5 Vitest-only TSX files were NOT run by WEB-UNIT-01, and 2 utils test files (documentExport.test.ts, eml_export.test.ts) are excluded from BOTH runners.",
+      "limitations": [
+        "WEB-UNIT-01 covers 72 legacy modules only; 5 TSX Vitest files not run.",
+        "2 orphaned utils test files excluded from both run_test.node.js and vitest.config.ts.",
+        "Browser and service integration journeys remain outside this run."
+      ],
+      "blockers": [],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "browser-tests",
+      "displayName": "Browser tests",
+      "areaId": "testing",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "IMPLEMENTED_VERIFICATION_STALE",
+      "investigationDate": "2026-12-28",
+      "verificationDate": null,
+      "sourceReferences": [
+        "tests/browser"
+      ],
+      "historicalReportReferences": [
+        "TEST_READY.md",
+        "TEST_INFRA.md"
+      ],
+      "verificationMethod": [
+        "browser"
+      ],
+      "testRunIds": [],
+      "testState": "BLOCKED",
+      "classificationReason": "Browser scripts and historical reports exist. No app/browser target or account was used in this audit.",
+      "limitations": [
+        "No current runtime test was run for this item."
+      ],
+      "blockers": [
+        "No isolated app/account target was approved for browser execution."
+      ],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "security-tests",
+      "displayName": "Security and failure tests",
+      "areaId": "testing",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "IMPLEMENTED_VERIFICATION_STALE",
+      "investigationDate": "2026-12-28",
+      "verificationDate": "2026-12-28",
+      "sourceReferences": [
+        "services",
+        "packages/crypto-core/tests",
+        "tools/storage_worker_db_identity_verify.sql"
+      ],
+      "historicalReportReferences": [
+        "docs/c692_residual_security_findings_matrix_c6_9_6.md"
+      ],
+      "verificationMethod": [
+        "static",
+        "unit"
+      ],
+      "testRunIds": [
+        "WEB-UNIT-01"
+      ],
+      "testState": "EXECUTED",
+      "classificationReason": "Security-focused unit coverage is included in the Webmail run and security test sources exist. Dynamic security checks and service-backed suites were not run.",
+      "limitations": [
+        "Targeted or unit-only evidence; this does not establish end-to-end service behavior."
+      ],
+      "blockers": [],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "release-acceptance",
+      "displayName": "Release acceptance",
+      "areaId": "testing",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "IMPLEMENTED_VERIFICATION_STALE",
+      "investigationDate": "2026-12-28",
+      "verificationDate": null,
+      "sourceReferences": [
+        "docs",
+        "tests"
+      ],
+      "historicalReportReferences": [
+        "TEST_READY.md"
+      ],
+      "verificationMethod": [
+        "integration",
+        "browser"
+      ],
+      "testRunIds": [],
+      "testState": "BLOCKED",
+      "classificationReason": "Acceptance plans and historical reports exist; the aggregate release journey was not run because it requires broader service and account state.",
+      "limitations": [
+        "No current runtime test was run for this item."
+      ],
+      "blockers": [
+        "Aggregate run may touch services, database state, and browser accounts."
+      ],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "local-launch",
+      "displayName": "Local launch",
+      "areaId": "deployment",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "IMPLEMENTED_VERIFICATION_STALE",
+      "investigationDate": "2026-12-28",
+      "verificationDate": null,
+      "sourceReferences": [
+        "scripts",
+        "infra/docker-compose.yml",
+        "docs/05-local-dev-start.md"
+      ],
+      "historicalReportReferences": [
+        "docs/05-local-dev-start.md"
+      ],
+      "verificationMethod": [
+        "static"
+      ],
+      "testRunIds": [],
+      "testState": "NOT_EXECUTED",
+      "classificationReason": "Launch instructions and scripts exist. No BYOS service was started.",
+      "limitations": [
+        "No current runtime test was run for this item."
+      ],
+      "blockers": [],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "dns",
+      "displayName": "DNS and mail authentication",
+      "areaId": "deployment",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "IMPLEMENTED_VERIFICATION_STALE",
+      "investigationDate": "2026-12-28",
+      "verificationDate": "2026-12-28",
+      "sourceReferences": [
+        "services/api"
+      ],
+      "historicalReportReferences": [
+        "docs/00-system-architecture.md"
+      ],
+      "verificationMethod": [
+        "static",
+        "unit"
+      ],
+      "testRunIds": [
+        "GO-DNS-01"
+      ],
+      "testState": "EXECUTED",
+      "classificationReason": "Domain record construction and DNS verification code exist; one pure record-construction test ran. No external DNS lookup or provider change was performed.",
+      "limitations": [
+        "Targeted or unit-only evidence; this does not establish end-to-end service behavior."
+      ],
+      "blockers": [],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "oauth-provider",
+      "displayName": "Live OAuth configuration",
+      "areaId": "deployment",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "BLOCKED",
+      "investigationDate": "2026-12-28",
+      "verificationDate": null,
+      "sourceReferences": [
+        "services/api/storage.go"
+      ],
+      "historicalReportReferences": [
+        "docs/c69_storage_architecture_decision.md"
+      ],
+      "verificationMethod": [
+        "static"
+      ],
+      "testRunIds": [],
+      "testState": "BLOCKED",
+      "classificationReason": "Google Drive OAuth handler code exists, but live provider execution requires configured external credentials and an approved isolated callback flow; neither was used.",
+      "limitations": [
+        "No current runtime test was run for this item."
+      ],
+      "blockers": [
+        "Live external provider credentials and an approved callback target were not used."
+      ],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "production-platform",
+      "displayName": "Production platform",
+      "areaId": "deployment",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "NOT_IMPLEMENTED",
+      "investigationDate": "2026-12-28",
+      "verificationDate": null,
+      "sourceReferences": [
+        "infra"
+      ],
+      "historicalReportReferences": [],
+      "verificationMethod": [
+        "static"
+      ],
+      "testRunIds": [],
+      "testState": "NOT_EXECUTED",
+      "classificationReason": "The inspected repository contains local Compose and local scripts but no production deployment platform manifests or operational target.",
+      "limitations": [
+        "No current runtime test was run for this item."
+      ],
+      "blockers": [],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "monitoring",
+      "displayName": "Monitoring and operations",
+      "areaId": "deployment",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "PARTIALLY_IMPLEMENTED",
+      "investigationDate": "2026-12-28",
+      "verificationDate": null,
+      "sourceReferences": [
+        "infra",
+        "services"
+      ],
+      "historicalReportReferences": [],
+      "verificationMethod": [
+        "static"
+      ],
+      "testRunIds": [],
+      "testState": "NOT_EXECUTED",
+      "classificationReason": "Health endpoints and Compose health checks exist; no monitoring backend, alerting configuration, or production telemetry target was found in the inspected paths.",
+      "limitations": [
+        "No current runtime test was run for this item."
+      ],
+      "blockers": [],
+      "relatedFindings": []
+    },
+    {
+      "componentId": "operations",
+      "displayName": "Customer and delivery operations",
+      "areaId": "deployment",
+      "previousStatus": "UNKNOWN",
+      "newStatus": "PARTIALLY_IMPLEMENTED",
+      "investigationDate": "2026-12-28",
+      "verificationDate": null,
+      "sourceReferences": [
+        "apps/support-crm",
+        "services/outbound-worker",
+        "tools/byos-backup"
+      ],
+      "historicalReportReferences": [
+        "docs/support_platform_phase_01_completion_report.md"
+      ],
+      "verificationMethod": [
+        "static"
+      ],
+      "testRunIds": [],
+      "testState": "NOT_EXECUTED",
+      "classificationReason": "Backup/restore tooling and operational code exist. Backup, restore and service lifecycle commands were not run; production ownership and runbooks remain unestablished.",
+      "limitations": [
+        "No current runtime test was run for this item."
+      ],
+      "blockers": [],
+      "relatedFindings": []
+    }
+  ],
+  "testRuns": [
+    {
+      "id": "WEB-UNIT-01",
+      "componentIds": [
+        "webmail-tests",
+        "security-tests",
+        "storage-encryption"
+      ],
+      "date": "2026-12-28",
+      "method": "unit",
+      "command": "npm.cmd test",
+      "workingDirectory": "apps/webmail",
+      "environment": "Local Node.js; existing dependencies; no BYOS services started",
+      "result": "PASSED",
+      "passed": 735,
+      "failed": 0,
+      "outputArtifact": "docs/project-map/verification/evidence/webmail-unit-output.txt",
+      "limitations": [
+        "Unit runner includes synthetic security and crypto checks; it does not exercise authenticated browser journeys or the ordinary stored inbound X-Wing message path.",
+        "The output includes simulated error logs and a background relative-URL warning; the runner final summary reports zero failed assertions."
+      ]
+    },
+    {
+      "id": "GO-INBOUND-01",
+      "componentIds": [
+        "inbound-bridge",
+        "go-tests"
+      ],
+      "date": "2026-12-28",
+      "method": "unit",
+      "command": "go test . -run '^TestNormalizeSMTPAddress$' -count=1",
+      "workingDirectory": "services/inbound-bridge",
+      "environment": "GOPROXY=off; GOTOOLCHAIN=local",
+      "result": "PASSED",
+      "passed": 1,
+      "failed": 0,
+      "outputArtifact": "docs/project-map/verification/evidence/inbound-bridge-unit-output.txt",
+      "limitations": [
+        "Address normalization only; no SMTP server or application service was started."
+      ]
+    },
+    {
+      "id": "GO-ROUTER-01",
+      "componentIds": [
+        "mail-router",
+        "go-tests"
+      ],
+      "date": "2026-12-28",
+      "method": "unit",
+      "command": "go test . -run '^TestPhase1_MessageID_CasePreservationAndCleaning$' -count=1",
+      "workingDirectory": "services/mail-router",
+      "environment": "GOPROXY=off; GOTOOLCHAIN=local",
+      "result": "PASSED",
+      "passed": 1,
+      "failed": 0,
+      "outputArtifact": "docs/project-map/verification/evidence/mail-router-unit-output.txt",
+      "limitations": [
+        "Message-ID normalization only; no database or worker was contacted."
+      ]
+    },
+    {
+      "id": "GO-DNS-01",
+      "componentIds": [
+        "dns",
+        "go-tests"
+      ],
+      "date": "2026-12-28",
+      "method": "unit",
+      "command": "go test . -run '^TestBuildExpectedDNSRecords$' -count=1",
+      "workingDirectory": "services/api",
+      "environment": "GOPROXY=off; GOTOOLCHAIN=local",
+      "result": "PASSED",
+      "passed": 1,
+      "failed": 0,
+      "outputArtifact": "docs/project-map/verification/evidence/api-dns-unit-output.txt",
+      "limitations": [
+        "Expected-record construction only; no external DNS lookup or database-backed route was exercised."
+      ]
+    },
+    {
+      "id": "GO-STORAGE-SEAL-01",
+      "componentIds": [
+        "storage-worker-identity",
+        "storage-routing",
+        "s3-storage",
+        "storage-encryption",
+        "authorization",
+        "service-trust-boundaries",
+        "go-tests",
+        "security-tests"
+      ],
+      "date": "2026-12-28",
+      "method": "unit",
+      "command": "go test -v -count=1 ./...",
+      "workingDirectory": "services/storage-worker",
+      "environment": "GOPROXY=off; GOTOOLCHAIN=local; no Docker/DB/MinIO/secrets",
+      "result": "PASSED",
+      "passed": 24,
+      "subtestsPassed": 103,
+      "skipped": 1,
+      "failed": 0,
+      "outputArtifact": "docs/project-map/FINAL_PROJECT_BASELINE.md",
+      "limitations": [
+        "Offline unit tests only; does not establish live MinIO, PostgreSQL, or container secret-mount behavior.",
+        "1 test skipped: TestRetrieveStreamLiveMinIOOptIn (BYOS_TEST_MINIO_ENDPOINT unset).",
+        "Subtests (103) tracked separately from top-level tests (24) to prevent double-counting."
+      ]
+    },
+    {
+      "id": "GO-API-SEAL-01",
+      "componentIds": [
+        "api-services",
+        "authorization",
+        "service-trust-boundaries",
+        "go-tests",
+        "security-tests"
+      ],
+      "date": "2026-12-28",
+      "method": "unit",
+      "command": "go test -v -count=1 -run '^(TestC697_CryptoWorkerInternalKeyLoading|TestC697_1_StorageCapabilityMinting|TestC697_3_APIStartupValidationAndFailClosedSigning|TestJanitorIntervalParsing)$' .",
+      "workingDirectory": "services/api",
+      "environment": "GOPROXY=off; GOTOOLCHAIN=local; no Docker/DB/Redis/secrets",
+      "result": "PASSED",
+      "passed": 4,
+      "subtestsPassed": 0,
+      "skipped": 0,
+      "failed": 0,
+      "outputArtifact": "docs/project-map/FINAL_PROJECT_BASELINE.md",
+      "limitations": [
+        "Targeted offline unit tests only; distinct from GO-DNS-01 (TestBuildExpectedDNSRecords)."
+      ]
+    },
+    {
+      "id": "GO-ROUTER-SEAL-01",
+      "componentIds": [
+        "mail-router",
+        "authorization",
+        "service-trust-boundaries",
+        "go-tests",
+        "security-tests"
+      ],
+      "date": "2026-12-28",
+      "method": "unit",
+      "command": "go test -v -count=1 -run '^(TestC697_MailRouterSendsCryptoAndStorageInternalKeysAndMailboxID|TestC697_3_MailRouterStartupValidationAndFailClosedStore)$' .",
+      "workingDirectory": "services/mail-router",
+      "environment": "GOPROXY=off; GOTOOLCHAIN=local; no Docker/DB/worker/secrets",
+      "result": "PASSED",
+      "passed": 2,
+      "subtestsPassed": 0,
+      "skipped": 0,
+      "failed": 0,
+      "outputArtifact": "docs/project-map/FINAL_PROJECT_BASELINE.md",
+      "limitations": [
+        "Targeted offline unit tests only; distinct from GO-ROUTER-01 (TestPhase1_MessageID_CasePreservationAndCleaning)."
+      ]
+    },
+    {
+      "id": "RUST-CRYPTO-ROOT-01",
+      "componentIds": [
+        "rust-tests",
+        "crypto-core"
+      ],
+      "date": "2026-12-28",
+      "method": "unit",
+      "command": "cargo test --locked --offline --manifest-path crypto-core/Cargo.toml",
+      "workingDirectory": ".",
+      "environment": "Docker rustlang/rust:nightly-slim (rustc 1.101.0-nightly 2026-10-29, cargo 1.101.0-nightly 2026-10-27); --network none; :ro repo; :ro byos-cargo-cache; temp target volume",
+      "result": "PASSED",
+      "passed": 16,
+      "subtestsPassed": 0,
+      "skipped": 0,
+      "failed": 0,
+      "commitSha": "863b246f7d343a6afcfded39295d48759884491d",
+      "outputArtifact": "docs/project-map/verification/RUST_TEST_SUITE_COMPLETION_REPORT.md",
+      "limitations": [
+        "Root workspace crypto-core crate (6 lib + 1 cross_language + 5 envelope_parity + 2 rfc9180_a11 + 1 wasm_smoke + 1 xwing_draft10 + 0 doc-tests).",
+        "cargo fmt --check unavailable in cached rustlang/rust:nightly-slim image (no rustfmt component)."
+      ]
+    },
+    {
+      "id": "RUST-CRYPTO-PKG-01",
+      "componentIds": [
+        "rust-tests",
+        "crypto-core",
+        "crypto-worker"
+      ],
+      "date": "2026-12-28",
+      "method": "unit",
+      "command": "cargo test --locked --offline --manifest-path packages/crypto-core/Cargo.toml",
+      "workingDirectory": ".",
+      "environment": "Docker rustlang/rust:nightly-slim (rustc 1.101.0-nightly 2026-10-29, cargo 1.101.0-nightly 2026-10-27); --network none; :ro repo; :ro byos-cargo-cache; temp target volume",
+      "result": "PASSED",
+      "passed": 110,
+      "subtestsPassed": 0,
+      "skipped": 0,
+      "failed": 0,
+      "commitSha": "863b246f7d343a6afcfded39295d48759884491d",
+      "outputArtifact": "docs/project-map/verification/RUST_TEST_SUITE_COMPLETION_REPORT.md",
+      "limitations": [
+        "51 lib + 0 crypto-client + 2 crypto-worker + 2 byos-native-crypto-worker + 2 native-crypto-worker + 1 seed_test_mailboxes + 9 ed25519_signing + 1 seed_tool_roundtrip + 8 signing_seed + 4 worker_dispatch + 20 xwing_envelope + 8 xwing_seed + 2 xwing_storage + 0 doc-tests.",
+        "108 unique test executions: Cargo.toml aliases both byos-native-crypto-worker and native-crypto-worker to src/bin/native-crypto-worker.rs (same 2 tests run twice).",
+        "src/bin/crypto-client.rs has 0 unit tests; cargo fmt --check unavailable (no rustfmt in cached image)."
+      ]
+    },
+    {
+      "id": "RUST-OUTBOUND-UNIT-01",
+      "componentIds": [
+        "rust-tests",
+        "outbound-worker"
+      ],
+      "date": "2026-12-28",
+      "method": "unit",
+      "command": "cargo test --locked --offline --manifest-path services/outbound-worker/Cargo.toml -- --skip pg_tests::",
+      "workingDirectory": ".",
+      "environment": "Docker rustlang/rust:nightly-slim (rustc 1.101.0-nightly 2026-10-29, cargo 1.101.0-nightly 2026-10-27); --network none; :ro repo; :ro byos-cargo-cache; temp target volume",
+      "result": "PASSED",
+      "passed": 60,
+      "subtestsPassed": 0,
+      "skipped": 0,
+      "failed": 0,
+      "commitSha": "863b246f7d343a6afcfded39295d48759884491d",
+      "outputArtifact": "docs/project-map/verification/RUST_TEST_SUITE_COMPLETION_REPORT.md",
+      "limitations": [
+        "47 main.rs non-PG unit tests (incl. test_c69710_i_unix_sigterm_subprocess_graceful_exit spawning sigterm_child_harness with real SIGTERM) + 13 attachments.rs unit tests.",
+        "38 pg_tests:: executed separately in RUST-OUTBOUND-PG-01."
+      ]
+    },
+    {
+      "id": "RUST-OUTBOUND-PG-01",
+      "componentIds": [
+        "rust-tests",
+        "outbound-worker"
+      ],
+      "date": "2026-12-28",
+      "method": "integration",
+      "command": "cargo test --locked --offline --manifest-path services/outbound-worker/Cargo.toml -- pg_tests:: --test-threads=1",
+      "workingDirectory": ".",
+      "environment": "Docker rustlang/rust:nightly-slim + disposable ephemeral postgres:16-alpine (tmpfs, --internal network, random synthetic passwords, zero host ports, zero persistent volumes, destroyed after run)",
+      "result": "PASSED",
+      "passed": 38,
+      "subtestsPassed": 0,
+      "skipped": 0,
+      "failed": 0,
+      "commitSha": "863b246f7d343a6afcfded39295d48759884491d",
+      "outputArtifact": "docs/project-map/verification/RUST_TEST_SUITE_COMPLETION_REPORT.md",
+      "limitations": [
+        "Ephemeral init seeded dummy org 00000000-0000-0000-0000-000000000aaa prior to migration 049_masked_domain_dkim.sql (FK requirement on blank DB) and skipped unrelated migration 077 (storage_worker_login).",
+        "Does not verify live production/persistent BYOS database state or external SMTP relays."
+      ]
+    }
+  ],
+  "unexecutedVerification": {
+    "rustTests": "CURRENTLY_VERIFIED (3 crates, 4 runs @ HEAD 863b246f; 224 passed / 222 unique)",
+    "browserTests": "BLOCKED",
+    "releaseAcceptance": "BLOCKED",
+    "allOtherUnlistedRuntimeChecks": "NOT_EXECUTED"
+  },
+  "notes": "11 non-overlapping baseline/current runs (992 passed, 103 subtests, 1 skip, 0 failed): WEB-UNIT-01 (735), GO-INBOUND-01 (1), GO-ROUTER-01 (1), GO-DNS-01 (1), GO-STORAGE-SEAL-01 (24/103 sub/1 skip), GO-API-SEAL-01 (4), GO-ROUTER-SEAL-01 (2), RUST-CRYPTO-ROOT-01 (16), RUST-CRYPTO-PKG-01 (110 [108 unique]), RUST-OUTBOUND-UNIT-01 (60), RUST-OUTBOUND-PG-01 (38). Plus 6 separately indexed historicalRuns (countedInCurrentTotals=false, currentSourceVerified=false).",
+  "historicalRuns": [
+    {
+      "id": "HIST-CP-UI-01",
+      "componentIds": [
+        "control-plane-tests",
+        "control-plane"
+      ],
+      "commitDate": "2026-10-18",
+      "commitSha": "f86e269",
+      "method": "historical",
+      "currentSourceVerified": false,
+      "countedInCurrentTotals": false,
+      "command": "npx tsx src/run_test.node.js",
+      "workingDirectory": "apps/control-plane",
+      "reportedResult": "PASSED (8 suites, 146 assertions: 4+14+71+4+9+6+33+5)",
+      "sourceReport": "docs/control_panel_ui_report.md",
+      "limitations": [
+        "Runner now has 13 suites; predates apps/control-plane commit 9c08843 (2026-12-04)."
+      ]
+    },
+    {
+      "id": "HIST-CP-SUP-01",
+      "componentIds": [
+        "control-plane-tests",
+        "control-plane",
+        "support-crm"
+      ],
+      "commitDate": "2026-11-01",
+      "commitSha": "516031b",
+      "method": "historical",
+      "currentSourceVerified": false,
+      "countedInCurrentTotals": false,
+      "command": "npm test (npx tsx src/run_test.node.js)",
+      "workingDirectory": "apps/control-plane",
+      "reportedResult": "PASSED (12 suites, 172 assertions: 4+14+71+4+9+6+33+5+5+5+7+9)",
+      "sourceReport": "docs/support_platform_phase_01_completion_report.md",
+      "limitations": [
+        "13th suite (client.test.ts / runClientTests) not recorded in this report; predates 9c08843 (2026-12-04)."
+      ]
+    },
+    {
+      "id": "HIST-GO-C67-01",
+      "componentIds": [
+        "backup-restore",
+        "migration-tool",
+        "api-services",
+        "support-crm",
+        "go-tests",
+        "security-tests"
+      ],
+      "logDate": "2026-11-24",
+      "commitDate": "2026-11-27",
+      "commitSha": "33c0526",
+      "method": "historical",
+      "currentSourceVerified": false,
+      "countedInCurrentTotals": false,
+      "command": "go test across tools/byos-migrate, tools/byos-backup, services/admin-api, services/api (targeted)",
+      "reportedResult": "PASSED (byos-migrate 16.638s; byos-backup 0.895s; admin-api/handlers cached; services/api targeted 0.278s)",
+      "sourceReport": "docs/production_security_and_disaster_recovery_release_c6_7_report.md",
+      "limitations": [
+        "Not re-executed in current session; services/api and services/admin-api later modified at 9c08843 (2026-12-04)."
+      ]
+    },
+    {
+      "id": "HIST-GO-C68-01",
+      "componentIds": [
+        "backup-restore",
+        "migration-tool",
+        "api-services",
+        "support-crm",
+        "go-tests"
+      ],
+      "logDate": "2026-11-24",
+      "commitDate": "2026-11-27",
+      "commitSha": "33c0526",
+      "method": "historical",
+      "currentSourceVerified": false,
+      "countedInCurrentTotals": false,
+      "command": "go test across tools/byos-backup, tools/byos-migrate, services/admin-api, services/api",
+      "reportedResult": "PASSED (byos-backup 1.121s; byos-migrate 15.945s; admin-api 1.917s; admin-api/handlers 4.540s; services/api 14.319s)",
+      "sourceReport": "docs/production_backup_infrastructure_and_full_disaster_recovery_c6_8_report.md",
+      "limitations": [
+        "Not re-executed in current session; services/api and services/admin-api later modified at 9c08843 (2026-12-04)."
+      ]
+    },
+    {
+      "id": "HIST-GO-CRYPTO-01",
+      "componentIds": [
+        "crypto-core",
+        "api-services",
+        "support-crm",
+        "go-tests"
+      ],
+      "commitDate": "2026-11-08",
+      "commitSha": "97acbb6",
+      "method": "historical",
+      "currentSourceVerified": false,
+      "countedInCurrentTotals": false,
+      "command": "go test across crypto/{core,envelope,hpke}, admin-api, services/api",
+      "reportedResult": "PASSED (crypto/core 0.698s; crypto/envelope 0.689s; crypto/hpke 0.911s; admin-api 1.412s; admin-api/handlers 0.505s; services/api 21.348s)",
+      "sourceReport": "docs/webmail_settings_and_layout_report.md",
+      "limitations": [
+        "Historical run only; latest Go crypto commits predate report (2026-09-18..2026-10-02), not re-executed in current session."
+      ]
+    },
+    {
+      "id": "HIST-GO-SEC-01",
+      "componentIds": [
+        "api-services",
+        "authorization",
+        "security-tests",
+        "go-tests"
+      ],
+      "commitDate": "2026-11-01",
+      "commitSha": "f2befc1",
+      "method": "historical",
+      "currentSourceVerified": false,
+      "countedInCurrentTotals": false,
+      "command": "go test -count=1 ./... across services/api, services/admin-api, services/mail-router",
+      "reportedResult": "PASSED (services/api 19.311s/20.359s; admin-api 0.892s/0.946s; admin-api/handlers 0.090s/0.088s; mail-router 0.153s)",
+      "sourceReport": "docs/security_gap_closure_final_report.md",
+      "limitations": [
+        "Historical run only; predates services/api & admin-api commit 9c08843 (2026-12-04)."
+      ]
+    }
+  ]
+}

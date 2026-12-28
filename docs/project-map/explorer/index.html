@@ -1,0 +1,55 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#101c27" />
+  <meta name="description" content="Explore BYOS project areas, architecture diagrams, and implementation evidence locally." />
+  <title>BYOS Project Explorer</title>
+  <link rel="stylesheet" href="/app.css" />
+  <script type="importmap">{"imports":{"mermaid":"/node_modules/mermaid/dist/mermaid.esm.min.mjs"}}</script>
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <div class="scrim" id="scrim" hidden></div>
+    <aside class="sidebar" id="sidebar" aria-label="Project navigation">
+      <a class="brand" href="#overview" aria-label="BYOS Project Explorer home">
+        <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+        <span class="brand-copy"><strong>BYOS</strong><small>PROJECT EXPLORER</small></span>
+      </a>
+      <div class="sidebar-label">Workspace</div>
+      <nav class="nav-list" id="sidebar-nav"></nav>
+      <div class="sidebar-bottom">
+        <span class="local-indicator"><i></i> Local documentation</span>
+        <a href="/map/MASTER_INDEX.md" target="_blank" rel="noreferrer">Open project map source <span aria-hidden="true">↗</span></a>
+      </div>
+    </aside>
+    <main class="main-area">
+      <header class="topbar">
+        <button id="menu-toggle" class="icon-button mobile-menu" aria-label="Open navigation" aria-expanded="false">☰</button>
+        <div class="breadcrumb" id="breadcrumb"></div>
+        <div class="topbar-actions">
+          <label class="search-wrap" for="global-search">
+            <span class="search-symbol" aria-hidden="true">⌕</span>
+            <input type="search" id="global-search" placeholder="Search areas, components, docs…" autocomplete="off" />
+            <kbd>/</kbd>
+          </label>
+          <span class="local-pill"><i></i> OFFLINE READY</span>
+        </div>
+      </header>
+      <section class="search-results" id="search-results" hidden aria-live="polite"></section>
+      <div class="page-wrap" id="page" tabindex="-1"><div class="loading-state"><span class="loader"></span><p>Loading project map…</p></div></div>
+      <footer class="site-footer"><span>BYOS Project Explorer <b>·</b> <code>docs/project-map/</code></span><span id="footer-meta">Local, read-only viewer</span></footer>
+    </main>
+  </div>
+  <dialog class="diagram-dialog" id="diagram-dialog" aria-labelledby="dialog-title">
+    <div class="dialog-head">
+      <div><span class="eyebrow">ARCHITECTURE VIEW</span><h2 id="dialog-title">Diagram</h2></div>
+      <div class="diagram-tools"><button class="tool-button" data-zoom="out" aria-label="Zoom out">−</button><button class="tool-button" data-zoom="in" aria-label="Zoom in">+</button><button class="tool-button" data-zoom="reset">Reset</button><button class="icon-button" id="dialog-close" aria-label="Close diagram">✕</button></div>
+    </div>
+    <div class="large-diagram" id="large-diagram"></div>
+    <div class="dialog-foot" id="dialog-source"></div>
+  </dialog>
+</body>
+</html>

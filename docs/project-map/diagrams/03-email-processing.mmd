@@ -1,0 +1,28 @@
+﻿flowchart LR
+  subgraph Inbound[Inbound: local or external SMTP]
+    SMTPIn[SMTP receive / inbound bridge listener]
+    Bridge[Inbound Bridge]
+    Filter[Rspamd filtering called by bridge]
+    Route[Mail Router: recipient, domain, alias]
+    CryptoIn[Crypto processing boundary]
+    Store[Storage Worker]
+    Provider[(Assigned object provider)]
+    SMTPIn --> Bridge --> Filter --> Route --> CryptoIn --> Store --> Provider
+  end
+  subgraph User[Mailbox use]
+    Browser[Webmail]
+    API[API: mailbox/message metadata and access]
+    Decrypt[Supported browser/client decryption]
+    Browser --> API
+    API --> Store
+    Store --> Decrypt
+  end
+  subgraph Outbound[Outbound: SMTP delivery]
+    Compose[Webmail compose]
+    Prepare[API prepare/send and queue]
+    Worker[Outbound Worker]
+    MIME[MIME creation and SMTP delivery]
+    Relay[Postfix / configured SMTP relay]
+    Compose --> Prepare --> Worker --> MIME --> Relay
+  end
+  Store --> Provider
