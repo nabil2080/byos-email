@@ -690,6 +690,166 @@ tcp_port:6379
 - **Preservation Confirmations:** `byos-outbound-worker` (`1702eb9f77e0...`) remains `exited` with `ExitCode=137`; production `byos-postgres`/`byos-redis` and stopped `byos-api`/`byos-mail-router` were not modified; no volumes or containers were deleted or recreated; no real email was sent; git `HEAD` (`9c088431020e2ef7abcdb25c6cf514866cbd8c76`) and `git status --short` match Step 0 identically (except appending to this report).
 - **Phase B Boundary:** **C6.9.7.11 Phase B has NOT started** (image rebuild, ephemeral mock SMTP, drill worker, and Tests A–F remain unstarted pending fresh explicit Phase B approval).
 
+---
+
+## Phase B: Rebuild and Runtime Verification Results
+
+- **Execution Date:** `2026-12-27` (`21:58`–`22:11 +06:00`)
+- **Commit Verified:** `adf11b3b1ea3e31b1fa270b9c1593b4e16c6a032` (`main`)
+
+### 1. Executive Verdict: **PASS**
+
+The rebuilt `byos-email-outbound-worker:latest` image (`sha256:dd2f13c75178ea23ffc7c72a519dffdcd01d281cc2b75307c404b12089ef3783`) handled Docker `SIGTERM` directly on PID 1 (`./byos-outbound-worker` as non-root `nobody`), passed all isolated runtime shutdown drills (**Tests A–F**) cleanly (`ExitCode = 0`, `OOMKilled = false`, zero `SIGKILL` escalation), passed `cargo check --locked` and all `98/98` tests (`10/10` C6.9.7.10 shutdown tests) against `byos_test_isolation` with `outbound_worker_login`, and preserved container/database/port isolation. *(Does not assert production deployment readiness; production `byos-outbound-worker` container remains stopped and untouched.)*
+
+### 2. Revalidation & Re-containment Before Rebuild
+
+- After Docker Desktop started on `2026-12-27T22:00+06:00`, all 5 previously created mail-profile containers became active (`byos-inbound-bridge`, `byos-outbound-worker` on stale `sha256:74d5aa07a62f...`, `byos-postfix`, `byos-mailpit`, `byos-rspamd`) while `byos-postgres` (`1 delivered`, `0` active leases, `0` scheduled rows), `byos-redis`, `byos_relb_pg` (`172.17.0.3`, `0` rows), and `byos_relb_redis` (`172.17.0.2`, `PONG`, `DBSIZE=0`) were online.
+- All 5 mail containers were stopped prior to Phase B rebuild (`byos-inbound-bridge` `0`, `byos-postfix` `143`, `byos-mailpit` `0`, `byos-rspamd` `0`, stale `byos-outbound-worker` `137`), and `Get-NetTCPConnection` verified zero listeners on TCP `25`, `587`, `1025`, `2525`, `8025`, `8085`.
+
+### 3. Exact Image Build Evidence
+
+```text
+docker compose -f infra/docker-compose.yml --profile mail build outbound-worker
+...
+#16 142.7 warning: `byos-outbound-worker` (bin "byos-outbound-worker") generated 3 warnings
+#16 142.7     Finished `release` profile [optimized] target(s) in 2m 22s
+...
+#21 naming to docker.io/library/byos-email-outbound-worker:latest done
+ Image byos-email-outbound-worker Built
+BUILD_EXIT_CODE=0
+2026-12-27T22:04:30.2386500+06:00
+Id=sha256:dd2f13c75178ea23ffc7c72a519dffdcd01d281cc2b75307c404b12089ef3783 Created=2026-12-27T16:04:26.36392839Z Cmd=["./byos-outbound-worker"] WorkingDir=/app
+```
+
+- Image `.Config`: `{"ExposedPorts":{"8086/tcp":{}},"Env":["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],"Cmd":["./byos-outbound-worker"],"WorkingDir":"/app",...}` (`Entrypoint` and `StopSignal` unset at image level; `CMD` runs directly in exec form as PID 1).
+
+### 4. Exact Docker Signal, Security & Runtime Configuration
+
+- Ephemeral drill container `byos-c69711-worker-drill`: `--network bridge --user 65534:65534 --read-only --tmpfs /tmp --cap-drop ALL --stop-signal SIGTERM --stop-timeout 30` (Test A) / `15` (Tests B–D).
+- `docker top` confirmed PID 1 (`./byos-outbound-worker`, `UID=nobody`, `lease_owner=<cid>:1:...`).
+- Isolated env keys: `DATABASE_URL` (`outbound_worker_login` on `172.17.0.3:5432/byos_test_isolation`), `REDIS_ADDR=172.17.0.2:6379`, `POSTFIX_ADDR` (Test A: `127.0.0.1:1`; Tests B–D: `172.17.0.5:2525` ephemeral `byos-c69711-smtp-mock` with zero `-p` host ports), `BYOS_API_ADDR=127.0.0.1:1`, synthetic random `OUTBOUND_DELIVERY_SK_B64` / `BYOS_DKIM_DEK_B64` (zero `/run/secrets` mounts, zero `OUTBOUND_WORKER_DB_PASSWORD_FILE`).
+
+### 5. Runtime Test Results & Shutdown Timing Measurements
+
+| Test | Setup | Signal & Stop Timeout | Elapsed (Signal -> Exit) | Exit Code / `OOMKilled` | Result |
+|------|-------|-----------------------|--------------------------|-------------------------|--------|
+| **Test A** (Idle shutdown) | Empty `byos_test_isolation`, `POLL_INTERVAL_MS=10000`, `SHUTDOWN_TIMEOUT_SECS=25` | `SIGTERM`, `-t 30` | `302 ms` | `0` / `false` | **PASS** |
+| **Test B** (Claimed unstarted batch) | 2 seeded rows (`OUTBOUND_BATCH_SIZE=2`), mock `batch250` (`2.5s` delay after item-1 `.`), `SHUTDOWN_TIMEOUT_SECS=5` | `SIGTERM`, `-t 15` | `9460 ms` *(incl. ~7s 4x dummy `BYOS_API_ADDR=127.0.0.1:1` retry)* | `0` / `false` | **PASS** |
+| **Test C** (Pre-terminator hang) | 1 seeded row, mock `hangdata` (pauses before `354`), `SHUTDOWN_TIMEOUT_SECS=2` | `SIGTERM`, `-t 15` | `2329 ms` | `0` / `false` | **PASS** |
+| **Test D** (Post-terminator `outcome_unknown`) | 1 seeded row, mock `hangdot` (holds after `.\r\n`), `SHUTDOWN_TIMEOUT_SECS=2` + fresh recheck worker | `SIGTERM`, `-t 15` | `2365 ms` (recheck: `0`) | `0` / `false` | **PASS** |
+| **Test E** (PID 1 exit & logs) | Inspected `docker top`, `ExitCode`, `OOMKilled`, clean exit logs across A–D | `SIGTERM` | `< stop_timeout` (0 SIGKILLs) | `0` / `false` | **PASS** |
+| **Test F** (Post-drill isolation) | Drill containers/scratch removed, DB & Redis & ports & live Compose services inspected | N/A | N/A | N/A | **PASS** |
+
+#### Raw Evidence — Test A
+```text
+UID                 PID                 PPID                CMD
+nobody              20560               20534               ./byos-outbound-worker
+TEST_A stop_cmd_rc=0 elapsed_ms=302 State=exited ExitCode=0 OOMKilled=false Started=2026-12-27T16:06:49.945459821Z Finished=2026-12-27T16:06:51.217038514Z
+2026-12-27T16:06:51.213515Z  INFO byos_outbound_worker: shutdown signal received: initiating graceful shutdown signal=Sigterm shutdown_timeout_secs=25
+2026-12-27T16:06:51.213525Z  INFO byos_outbound_worker: shutdown signal received while idle, terminating outbound-worker cleanly
+2026-12-27T16:06:51.213594Z  INFO byos_outbound_worker: outbound-worker exited cleanly
+```
+
+#### Raw Evidence — Test B
+```text
+--- DB STATE BEFORE STOP ---
+ outbox_seq |   status   | attempts |      smtp_phase      | leased 
+------------+------------+----------+----------------------+--------
+          1 | processing |        0 | terminator_in_flight | t
+          2 | processing |        0 | claimed              | t
+
+TEST_B stop_cmd_rc=0 elapsed_ms=9460 State=exited ExitCode=0 OOMKilled=false
+2026-12-27T16:07:09.230477Z  INFO byos_outbound_worker: shutdown signal received: initiating graceful shutdown signal=Sigterm shutdown_timeout_secs=5
+2026-12-27T16:07:09.230534Z  INFO byos_outbound_worker: shutdown requested while SMTP delivery active; enforcing bounded completion deadline queue_id=49989975-83e4-4e32-95a5-b09de4549756 delivery_id=3c46aab9-dfd2-4cd7-bbdc-5ad3a7480922 remaining_ms=4999 terminator_in_flight=true
+...
+2026-12-27T16:07:18.356327Z  INFO byos_outbound_worker: shutdown requested mid-batch; released remaining unstarted claims batch_total=2 processed=1 released=1 remaining=1 lease_owner=c5f2a7227dd0:1:b1f25861beb04d36abd7641ed8b82f41
+2026-12-27T16:07:18.356427Z  INFO byos_outbound_worker: outbound-worker exited cleanly
+--- MOCK SMTP LOGS ---
+2026-12-27T16:07:08.832108841Z CONN_1_SAW_TERMINATOR
+2026-12-27T16:07:11.334026844Z CONN_1_SENT_250
+2026-12-27T16:07:11.334363185Z CONN_1_QUIT
+--- DB STATE AFTER STOP ---
+ outbox_seq |  status   | attempts |   smtp_phase    | lease_cleared | owner_cleared | claimed_cleared | exp_cleared 
+------------+-----------+----------+-----------------+---------------+---------------+-----------------+-------------
+          1 | delivered |        1 | accepted_by_mta | t             | f             | f               | t
+          2 | pending   |        0 |                 | t             | t             | t               | t
+```
+
+#### Raw Evidence — Test C
+```text
+--- DB STATE BEFORE STOP ---
+ outbox_seq |   status   | attempts | smtp_phase | leased 
+------------+------------+----------+------------+--------
+          1 | processing |        0 | pre_data   | t
+
+TEST_C stop_cmd_rc=0 elapsed_ms=2329 State=exited ExitCode=0 OOMKilled=false
+2026-12-27T16:07:35.183128Z  INFO byos_outbound_worker: shutdown requested while SMTP delivery active; enforcing bounded completion deadline queue_id=80cab73d-87ce-490f-93df-b9d28713166d delivery_id=97677e64-69d9-41d2-8da4-0c4fd400f1dc remaining_ms=1999 terminator_in_flight=false
+2026-12-27T16:07:37.181955Z  WARN byos_outbound_worker: shutdown grace deadline reached while SMTP future active; aborting wait queue_id=80cab73d-87ce-490f-93df-b9d28713166d delivery_id=97677e64-69d9-41d2-8da4-0c4fd400f1dc terminator_in_flight=false
+2026-12-27T16:07:37.182187Z  INFO byos_outbound_worker: shutdown deadline expired before DATA terminator; socket closed cleanly and releasing claim to pending queue_id=80cab73d-87ce-490f-93df-b9d28713166d delivery_id=97677e64-69d9-41d2-8da4-0c4fd400f1dc smtp_phase="pre_data"
+2026-12-27T16:07:37.185948Z  INFO byos_outbound_worker: outbound-worker exited cleanly
+--- MOCK SMTP LOGS ---
+2026-12-27T16:07:34.706155961Z CONN_1_PAUSED_ON_DATA_BEFORE_354
+2026-12-27T16:07:37.18227152Z CONN_1_EOF_BEFORE_TERMINATOR err=EOF
+--- DB STATE AFTER STOP ---
+ outbox_seq | status  | attempts | smtp_phase |        last_error        | lease_cleared 
+------------+---------+----------+------------+--------------------------+---------------
+          1 | pending |        0 |            | worker_shutdown_pre_data | t
+ dl_cnt = 0
+```
+
+#### Raw Evidence — Test D
+```text
+--- DB STATE BEFORE STOP ---
+ outbox_seq |   status   | attempts |      smtp_phase      | leased 
+------------+------------+----------+----------------------+--------
+          1 | processing |        0 | terminator_in_flight | t
+
+TEST_D stop_cmd_rc=0 elapsed_ms=2365 State=exited ExitCode=0 OOMKilled=false
+2026-12-27T16:07:57.057018Z  WARN byos_outbound_worker: shutdown deadline expired with terminator_in_flight; marking outcome_unknown to prevent duplicate send queue_id=8cfe7386-7a99-4676-989d-5991942229de delivery_id=1d5047a1-59f0-47cb-b5cf-a75ca3570e6f
+2026-12-27T16:07:57.064635Z  INFO byos_outbound_worker: outbound-worker exited cleanly
+--- DB STATE AFTER STOP ---
+ outbox_seq |     status      | attempts |      smtp_phase      |                             last_error                              | lease_cleared 
+------------+-----------------+----------+----------------------+---------------------------------------------------------------------+---------------
+          1 | outcome_unknown |        1 | terminator_in_flight | shutdown deadline expired while awaiting post-terminator SMTP reply | t
+delivery_log: outcome_unknown = 1 | outbound_reservations: consumed = 1
+--- RECHECK WORKER EXIT ---
+State=exited ExitCode=0 (MOCK SMTP LOGS show only CONN_1; 0 resend attempts)
+```
+
+### 6. Post-Drill Database & Container Containment Evidence (Test F)
+
+- Temporary drill helpers (`scratch/c69711_mock_smtp*`, `scratch/c69711_seed/`) and all `byos-c69711-*` containers were removed.
+- Post-drill DB & Redis verification:
+  - `byos_test_isolation`: `outbound_queue = 0`, `outbound_reservations = 0`, `delivery_log = 0` (`4` pre-existing `Test Org` rows from prior C6.9.7.10 runs; `0` `C69711 Drill` rows).
+  - `byos_relb_redis`: `DBSIZE = 16` (ephemeral `rate_limits` TTL counters from Tests B–D; zero production impact).
+  - `byos-postgres` (`byos`): `outbound_queue` unchanged (`delivered = 1`).
+- Container & port containment verification:
+  - `byos-outbound-worker` (`1702eb9f77e0...`) remains `Exited (137)` on old image `74d5aa07a62f` (never restarted or replaced); `byos-inbound-bridge`, `byos-postfix`, `byos-mailpit`, and `byos-rspamd` remain `Exited`.
+  - `Get-NetTCPConnection` on TCP `25`, `587`, `1025`, `2525`, `8025`, `8085` returned empty (all closed).
+  - `byos-api` retains `JANITOR_INTERVAL=0` and `STORAGE_HEALTH_INTERVAL=0`.
+
+### 7. Regression & Toolchain Verification
+
+1. **Binary `cargo check --locked`:** Exited `0` in `1.08s` (`3` pre-existing warnings, `0` new warnings).
+2. **Targeted C6.9.7.10 tests (`c69710`):** `10 passed; 0 failed` in `15.16s` (`byos_test_isolation`, `outbound_worker_login`).
+3. **Complete 98-test suite (`cargo test --locked --manifest-path services/outbound-worker/Cargo.toml -- -q`):**
+   ```text
+   test result: ok. 98 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 95.61s
+   ```
+   Matches C6.9.7.10 baseline (`98 passed; 0 failed`, zero regressions).
+
+### 8. Failures, Deviations & Limitations
+
+- **`cargo fmt --check` unavailable:** `rustlang/rust:nightly-slim` lacks `rustfmt` (`error: 'cargo-fmt' is not installed for the toolchain 'nightly-2026-10-31-x86_64-unknown-linux-gnu'`); toolchain not modified per instructions.
+- **Pre-existing C6.4/A.2 log lines:** New C6.9.7.10 shutdown/release log lines omit recipient PII, keys, credentials, and `lease_token`, while pre-existing `record_delivered_leased` and `record_outcome_unknown_leased` log `recipient=` when settling delivered/ambiguous deliveries.
+- **Test B duration (`9460ms`):** Included ~7s of 4x `notify_scheduled_complete` HTTP backoff retries to dummy `BYOS_API_ADDR=127.0.0.1:1` after `250 OK` (no effect on graceful shutdown or `-t 15` compliance).
+
+### 9. Remaining Work
+
+- Re-creating the Compose `byos-outbound-worker` container with the newly built `sha256:dd2f13c75178...` image (and staging `byos-api`/`byos-mail-router` or `--profile mail` runtime stack) remains outside Phase B and requires separate explicit deployment authorization.
+- Running `cargo fmt --check --manifest-path services/outbound-worker/Cargo.toml` on a toolchain with `rustfmt` installed.
+
+
 
 
 
